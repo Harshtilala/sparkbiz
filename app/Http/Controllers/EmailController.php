@@ -7,12 +7,20 @@ use App\Models\Email;
 use App\Services\GmailService;
 use App\Services\HtmlSanitizer;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use Throwable;
 
 class EmailController extends Controller
 {
+    /**
+     * Allowed pagination sizes for the inbox list.
+     *
+     * @var array<int, int>
+     */
+    public const PER_PAGE_OPTIONS = [25, 50, 100, 200];
+
     public function __construct(
         public GmailService $gmailService,
         public HtmlSanitizer $htmlSanitizer,
@@ -27,6 +35,8 @@ class EmailController extends Controller
         $user = $request->user();
         $tab = (string) $request->query('tab', 'all');
         $sort = (string) $request->query('sort', 'newest');
+        $search = trim((string) $request->query('q', ''));
+        $perPage = (int) $request->query('per_page', 25);
 
         if (! array_key_exists($tab, Email::TABS)) {
             $tab = 'all';
@@ -34,6 +44,10 @@ class EmailController extends Controller
 
         if (! in_array($sort, ['newest', 'priority'], true)) {
             $sort = 'newest';
+        }
+
+        if (! in_array($perPage, self::PER_PAGE_OPTIONS, true)) {
+            $perPage = 25;
         }
 
         $query = $user->emails()
@@ -60,13 +74,24 @@ class EmailController extends Controller
             $query->where('category', $tab);
         }
 
+        // Security: wrap orWhere clauses inside a nested closure so user_id scoping is never bypassed.
+        if ($search !== '') {
+            $like = '%'.$search.'%';
+            $query->where(function ($subQuery) use ($like): void {
+                $subQuery->where('subject', 'like', $like)
+                    ->orWhere('sender_name', 'like', $like)
+                    ->orWhere('sender_email', 'like', $like)
+                    ->orWhere('ai_summary', 'like', $like);
+            });
+        }
+
         if ($sort === 'priority') {
             $query->orderByDesc('ai_score')->orderByDesc('received_at')->orderByDesc('id');
         } else {
             $query->orderByDesc('received_at')->orderByDesc('id');
         }
 
-        $emails = $query->paginate(25)->withQueryString();
+        $emails = $query->paginate($perPage)->withQueryString();
 
         // Tab counts scoped strictly to this user.
         $categoryCounts = $user->emails()
@@ -85,6 +110,10 @@ class EmailController extends Controller
             'replied' => $user->emails()->where('is_replied', true)->count(),
         ];
 
+        $pendingAiCount = $user->emails()
+            ->whereIn('ai_status', ['pending', 'fallback', 'skipped'])
+            ->count();
+
         $gmailAccount = $user->gmailAccount;
         $googleConfigured = config('mailmind.google.client_id') !== ''
             && config('mailmind.google.client_secret') !== '';
@@ -99,11 +128,39 @@ class EmailController extends Controller
             'tabCounts' => $tabCounts,
             'activeTab' => $tab,
             'sort' => $sort,
+            'search' => $search,
+            'perPage' => $perPage,
+            'perPageOptions' => self::PER_PAGE_OPTIONS,
+            'pendingAiCount' => $pendingAiCount,
             'gmailAccount' => $gmailAccount,
             'googleConfigured' => $googleConfigured,
             'aiConfigured' => $aiConfigured,
             'aiProvider' => strtoupper($aiProvider),
         ]);
+    }
+
+    /**
+     * Analyze the newest batch of fallback/skipped emails with AI.
+     */
+    public function analyze(Request $request): RedirectResponse
+    {
+        $stats = $this->gmailService->analyzePendingEmails($request->user());
+
+        if ($stats['analyzed'] === 0 && $stats['fallback'] === 0) {
+            return back()->with('status', 'All emails have already been analyzed by AI.');
+        }
+
+        if ($stats['analyzed'] === 0 && $stats['fallback'] > 0) {
+            return back()->with('error', "AI could not analyze {$stats['fallback']} email(s). Check your GEMINI_API_KEY / GROQ_API_KEY in .env and run php artisan config:clear.");
+        }
+
+        $message = "AI analyzed {$stats['analyzed']} email(s)";
+
+        if ($stats['fallback'] > 0) {
+            $message .= ", {$stats['fallback']} used fallback";
+        }
+
+        return back()->with('status', $message.'.');
     }
 
     /**

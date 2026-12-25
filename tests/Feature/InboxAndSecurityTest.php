@@ -162,4 +162,99 @@ class InboxAndSecurityTest extends TestCase
             ->assertStatus(422)
             ->assertJsonValidationErrors('ids');
     }
+
+    public function test_search_filters_emails_without_leaking_other_users_mails(): void
+    {
+        $userA = User::factory()->create();
+        $userB = User::factory()->create();
+
+        Email::factory()->for($userA)->create([
+            'subject' => 'Invoice #901 from Client',
+            'sender_name' => 'Rahul',
+            'ai_summary' => 'Please pay invoice #901.',
+        ]);
+
+        Email::factory()->for($userA)->create([
+            'subject' => 'Team picnic photos',
+            'sender_name' => 'HR Team',
+            'ai_summary' => 'Weekend trip album link.',
+        ]);
+
+        Email::factory()->for($userB)->create([
+            'subject' => 'Secret Invoice #902 for User B',
+            'sender_name' => 'Rahul',
+            'ai_summary' => 'Private invoice.',
+        ]);
+
+        $this->actingAs($userA)
+            ->get(route('emails.index', ['q' => 'Invoice']))
+            ->assertOk()
+            ->assertSee('Invoice #901 from Client')
+            ->assertDontSee('Team picnic photos')
+            ->assertDontSee('Secret Invoice #902 for User B');
+    }
+
+    public function test_per_page_pagination_supports_100_and_200_and_defaults_safely(): void
+    {
+        $user = User::factory()->create();
+        Email::factory()->for($user)->count(30)->create(['category' => 'primary']);
+
+        // Default 25 per page -> shows "1–25 of 30"
+        $this->actingAs($user)
+            ->get(route('emails.index'))
+            ->assertOk()
+            ->assertSee('Showing 1–25 of 30');
+
+        // 100 per page -> shows all 30 on one page (no pagination bar needed)
+        $this->actingAs($user)
+            ->get(route('emails.index', ['per_page' => 100]))
+            ->assertOk()
+            ->assertDontSee('Showing 1–25 of 30');
+
+        // Invalid per_page -> safely falls back to 25
+        $this->actingAs($user)
+            ->get(route('emails.index', ['per_page' => 9999]))
+            ->assertOk()
+            ->assertSee('Showing 1–25 of 30');
+    }
+
+    public function test_analyze_endpoint_updates_fallback_emails_when_ai_succeeds(): void
+    {
+        config([
+            'mailmind.ai.provider' => 'gemini',
+            'mailmind.ai.gemini.api_key' => 'valid-test-key',
+            'mailmind.ai.max_emails_per_sync' => 15,
+        ]);
+
+        $user = User::factory()->create();
+        $email = Email::factory()->for($user)->create([
+            'ai_status' => 'fallback',
+            'ai_score' => 50,
+            'priority' => 'medium',
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'steps' => [
+                    [
+                        'type' => 'model_output',
+                        'content' => [
+                            ['type' => 'text', 'text' => '{"summary":"Urgent client payment due.","score":91}'],
+                        ],
+                    ],
+                ],
+            ]),
+        ]);
+
+        $this->actingAs($user)
+            ->post(route('emails.analyze'))
+            ->assertRedirect()
+            ->assertSessionHas('status');
+
+        $email->refresh();
+        $this->assertSame('done', $email->ai_status);
+        $this->assertSame(91, $email->ai_score);
+        $this->assertSame('high', $email->priority);
+        $this->assertSame('Urgent client payment due.', $email->ai_summary);
+    }
 }

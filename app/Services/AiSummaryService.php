@@ -288,14 +288,18 @@ class AiSummaryService
     protected function handleFailedResponse(string $provider, Response $response): array
     {
         $status = $response->status();
+        $errorMessage = (string) ($response->json('error.message')
+            ?? $response->json('0.error.message')
+            ?? '');
 
         Log::warning('MailMind AI HTTP error.', [
             'provider' => $provider,
             'status' => $status,
+            'reason' => Str::limit($errorMessage, 180, ''),
         ]);
 
-        // Stop hitting the API for the rest of this sync on 401/403/429.
-        $stopBatch = in_array($status, [401, 403, 429], true);
+        // Stop hitting the API for the rest of this sync on bad key, bad request, or rate limit.
+        $stopBatch = in_array($status, [400, 401, 403, 429], true);
 
         return [
             'text' => '',

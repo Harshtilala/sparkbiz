@@ -254,8 +254,8 @@ class GmailService
         $duplicates = count($messageIds) - count($newIds);
         $createdEmails = [];
 
-        // Fetch full details in small concurrent batches of 10 so syncing 200 mails stays fast.
-        foreach (array_chunk($newIds, 10) as $batch) {
+        // Fetch full details in small concurrent batches of 4 to avoid Gmail 403 rate limits.
+        foreach (array_chunk($newIds, 4) as $batch) {
             $responses = Http::pool(function (Pool $pool) use ($batch, $accessToken): array {
                 $requests = [];
                 foreach ($batch as $messageId) {
@@ -376,6 +376,26 @@ class GmailService
         }
 
         return 'trashed';
+    }
+
+    /**
+     * Re-analyze the newest fallback/skipped emails for a user (e.g. after fixing the AI key).
+     *
+     * @return array{analyzed: int, fallback: int}
+     */
+    public function analyzePendingEmails(User $user): array
+    {
+        $limit = max(1, (int) config('mailmind.ai.max_emails_per_sync', 15));
+
+        $emails = $user->emails()
+            ->whereIn('ai_status', ['pending', 'fallback', 'skipped'])
+            ->orderByDesc('received_at')
+            ->orderByDesc('id')
+            ->limit($limit)
+            ->get()
+            ->all();
+
+        return $this->summarizeNewestEmails($emails);
     }
 
     /**

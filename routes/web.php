@@ -30,6 +30,7 @@ Route::middleware('auth')->group(function (): void {
 // Approved user routes (inbox + Gmail OAuth + sync + bulk delete)
 Route::middleware(['auth', 'approved'])->group(function (): void {
     Route::get('/emails', [EmailController::class, 'index'])->name('emails.index');
+    Route::post('/emails/analyze', [EmailController::class, 'analyze'])->middleware('throttle:10,1')->name('emails.analyze');
     Route::delete('/emails/bulk', [EmailController::class, 'bulkDestroy'])->name('emails.bulk-destroy');
     Route::get('/emails/{id}', [EmailController::class, 'show'])->whereNumber('id')->name('emails.show');
 

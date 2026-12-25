@@ -92,6 +92,15 @@
                 @endif
             </form>
         @endif
+
+        @if ($pendingAiCount > 0 && $aiConfigured)
+            <form method="POST" action="{{ route('emails.analyze') }}" style="display: inline;">
+                @csrf
+                <button type="submit" class="btn" title="Run AI summary on the newest unanalyzed emails">
+                    Analyze AI ({{ min($pendingAiCount, (int) config('mailmind.ai.max_emails_per_sync', 15)) }})
+                </button>
+            </form>
+        @endif
     </div>
 
     @if ($gmailAccount && $gmailAccount->has_more_mails && ! $gmailAccount->needs_reconnect)
@@ -106,7 +115,7 @@
         <nav class="tabs" aria-label="Email categories">
             @foreach ($tabs as $tabKey => $tabLabel)
                 <a
-                    href="{{ route('emails.index', ['tab' => $tabKey, 'sort' => $sort]) }}"
+                    href="{{ route('emails.index', array_filter(['tab' => $tabKey, 'sort' => $sort, 'q' => $search, 'per_page' => $perPage])) }}"
                     class="tab {{ $activeTab === $tabKey ? 'active' : '' }}"
                 >
                     {{ $tabLabel }}
@@ -115,7 +124,7 @@
             @endforeach
         </nav>
 
-        {{-- Bulk Delete & Sort Toolbar --}}
+        {{-- Bulk Delete, Search, Per-Page & Sort Toolbar --}}
         <div class="list-toolbar">
             <div class="toolbar-left">
                 <label class="checkbox-row" style="color: var(--text);">
@@ -129,19 +138,50 @@
             </div>
 
             <div class="toolbar-right">
-                <span class="text-muted" style="font-size: 12px;">Sort:</span>
-                <a
-                    href="{{ route('emails.index', ['tab' => $activeTab, 'sort' => 'newest']) }}"
-                    class="btn btn-sm {{ $sort === 'newest' ? 'btn-primary' : '' }}"
-                >
-                    Newest first
-                </a>
-                <a
-                    href="{{ route('emails.index', ['tab' => $activeTab, 'sort' => 'priority']) }}"
-                    class="btn btn-sm {{ $sort === 'priority' ? 'btn-primary' : '' }}"
-                >
-                    Highest priority first
-                </a>
+                <form method="GET" action="{{ route('emails.index') }}" class="search-form">
+                    <input type="hidden" name="tab" value="{{ $activeTab }}">
+                    <input type="hidden" name="sort" value="{{ $sort }}">
+                    <input
+                        type="search"
+                        name="q"
+                        value="{{ $search }}"
+                        placeholder="Search sender, subject, summary..."
+                        class="search-input"
+                        aria-label="Search emails"
+                    >
+                    <select
+                        name="per_page"
+                        class="form-select"
+                        aria-label="Emails per page"
+                        onchange="this.form.submit()"
+                    >
+                        @foreach ($perPageOptions as $option)
+                            <option value="{{ $option }}" {{ $perPage === $option ? 'selected' : '' }}>
+                                {{ $option }} / page
+                            </option>
+                        @endforeach
+                    </select>
+                    <button type="submit" class="btn btn-sm">Search</button>
+                    @if ($search !== '')
+                        <a href="{{ route('emails.index', ['tab' => $activeTab, 'sort' => $sort, 'per_page' => $perPage]) }}" class="btn btn-sm">Clear</a>
+                    @endif
+                </form>
+
+                <div class="sort-group">
+                    <span class="text-muted" style="font-size: 12px;">Sort:</span>
+                    <a
+                        href="{{ route('emails.index', array_filter(['tab' => $activeTab, 'sort' => 'newest', 'q' => $search, 'per_page' => $perPage])) }}"
+                        class="btn btn-sm {{ $sort === 'newest' ? 'btn-primary' : '' }}"
+                    >
+                        Newest first
+                    </a>
+                    <a
+                        href="{{ route('emails.index', array_filter(['tab' => $activeTab, 'sort' => 'priority', 'q' => $search, 'per_page' => $perPage])) }}"
+                        class="btn btn-sm {{ $sort === 'priority' ? 'btn-primary' : '' }}"
+                    >
+                        Highest priority first
+                    </a>
+                </div>
             </div>
         </div>
 

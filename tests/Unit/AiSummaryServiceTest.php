@@ -90,6 +90,22 @@ class AiSummaryServiceTest extends TestCase
         $this->assertTrue($result['stop_batch']);
     }
 
+    public function test_stops_batch_on_invalid_api_key_400(): void
+    {
+        $service = new AiSummaryService;
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                ['error' => ['code' => 400, 'message' => 'API key not valid.']],
+            ], 400),
+        ]);
+
+        $result = $service->summarize('a@b.com', 'Hello', 'Body');
+
+        $this->assertSame('fallback', $result['status']);
+        $this->assertTrue($result['stop_batch']);
+    }
+
     /**
      * Build a Gemini Interactions REST response payload.
      *
