@@ -278,4 +278,54 @@ class InboxAndSecurityTest extends TestCase
         $this->assertStringContainsString('Second full paragraph.', $plainText);
         $this->assertStringNotContainsString('alert(1)', $plainText);
     }
+
+    public function test_analyze_single_email_updates_db_and_blocks_other_users(): void
+    {
+        config([
+            'mailmind.ai.provider' => 'gemini',
+            'mailmind.ai.gemini.api_key' => 'valid-test-key',
+        ]);
+
+        $userA = User::factory()->create();
+        $userB = User::factory()->create();
+
+        $emailA = Email::factory()->for($userA)->create([
+            'ai_status' => 'skipped',
+            'ai_score' => 50,
+            'priority' => 'medium',
+        ]);
+        $emailB = Email::factory()->for($userB)->create();
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'steps' => [
+                    [
+                        'type' => 'model_output',
+                        'content' => [
+                            ['type' => 'text', 'text' => '{"summary":"Security alert needs immediate review.","score":88}'],
+                        ],
+                    ],
+                ],
+            ]),
+        ]);
+
+        // Cross-user isolation: User A cannot analyze User B's email.
+        $this->actingAs($userA)
+            ->postJson(route('emails.analyze-one', $emailB->id))
+            ->assertNotFound();
+
+        // Own email: updates DB and returns crisp AI answer JSON.
+        $this->actingAs($userA)
+            ->postJson(route('emails.analyze-one', $emailA->id))
+            ->assertOk()
+            ->assertJsonPath('ai_status', 'done')
+            ->assertJsonPath('ai_score', 88)
+            ->assertJsonPath('priority', 'high')
+            ->assertJsonPath('ai_summary', 'Security alert needs immediate review.');
+
+        $emailA->refresh();
+        $this->assertSame('done', $emailA->ai_status);
+        $this->assertSame(88, $emailA->ai_score);
+        $this->assertSame('high', $emailA->priority);
+    }
 }

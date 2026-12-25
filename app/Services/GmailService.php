@@ -496,6 +496,36 @@ class GmailService
     }
 
     /**
+     * Analyze a single opened email with AI and save the updated summary and score.
+     *
+     * @return array{summary: string, score: int, priority: string, status: string}
+     */
+    public function analyzeSingleEmail(Email $email): array
+    {
+        $bodyForAi = $email->body_text ?: ($email->body_html ?: (string) $email->snippet);
+
+        $result = $this->aiSummaryService->summarize(
+            sender: (string) ($email->sender_raw ?: $email->sender_email ?: 'Unknown'),
+            subject: $email->subject,
+            plainBody: $bodyForAi,
+        );
+
+        $email->forceFill([
+            'ai_summary' => $result['summary'],
+            'ai_score' => $result['score'],
+            'priority' => $result['priority'],
+            'ai_status' => $result['status'],
+        ])->save();
+
+        return [
+            'summary' => $result['summary'],
+            'score' => $result['score'],
+            'priority' => $result['priority'],
+            'status' => $result['status'],
+        ];
+    }
+
+    /**
      * Summarize only the newest N emails created during this sync.
      * Stops calling the AI API immediately if a rate limit or key error happens.
      *

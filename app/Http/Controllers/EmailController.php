@@ -164,6 +164,30 @@ class EmailController extends Controller
     }
 
     /**
+     * Analyze a single opened email via AJAX and return the AI answer JSON.
+     * Strictly scoped to the authenticated user.
+     */
+    public function analyzeOne(Request $request, int $id): JsonResponse
+    {
+        $email = $request->user()->emails()->findOrFail($id);
+        $result = $this->gmailService->analyzeSingleEmail($email);
+
+        $priorityLabel = ucfirst($result['priority']);
+        $message = $result['status'] === 'done'
+            ? "AI analysis complete — marked {$priorityLabel} ({$result['score']}/100)."
+            : 'AI could not respond right now. Showing fallback preview.';
+
+        return response()->json([
+            'id' => $email->id,
+            'ai_summary' => $result['summary'],
+            'ai_score' => $result['score'],
+            'priority' => $result['priority'],
+            'ai_status' => $result['status'],
+            'message' => $message,
+        ]);
+    }
+
+    /**
      * Load the full body of a single email ONLY when the user opens it.
      * Ownership is strictly enforced via $request->user()->emails()->findOrFail($id).
      */

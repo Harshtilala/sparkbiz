@@ -30,6 +30,8 @@
     const detailPriority = document.getElementById('detail-priority');
     const detailSummary = document.getElementById('detail-summary');
     const detailAiStatus = document.getElementById('detail-ai-status');
+    const detailAnalyzeNote = document.getElementById('detail-analyze-note');
+    const analyzeEmailBtn = document.getElementById('analyze-email-btn');
     const detailReplied = document.getElementById('detail-replied');
     const detailIframe = document.getElementById('detail-iframe');
     const detailPlainText = document.getElementById('detail-plain-text');
@@ -38,6 +40,7 @@
     const closeDetailBtn = document.getElementById('close-detail-btn');
 
     let currentOpenId = null;
+    let currentAnalyzeUrl = null;
 
     function getRowCheckboxes() {
         return Array.from(document.querySelectorAll('.mail-checkbox'));
@@ -158,6 +161,7 @@
         }
 
         currentOpenId = emailId;
+        currentAnalyzeUrl = row.dataset.analyzeUrl || null;
         document.querySelectorAll('.mail-row.active').forEach((item) => item.classList.remove('active'));
         row.classList.add('active');
         inboxGrid.classList.add('has-open-mail');
@@ -165,6 +169,10 @@
         detailLoading.classList.remove('hidden');
         detailError.classList.add('hidden');
         detailContent.classList.add('hidden');
+        if (detailAnalyzeNote) {
+            detailAnalyzeNote.classList.add('hidden');
+            detailAnalyzeNote.textContent = '';
+        }
 
         try {
             const response = await fetch(detailUrl, {
@@ -191,10 +199,19 @@
 
             if (data.ai_status === 'fallback') {
                 detailAiStatus.textContent = 'Fallback';
+                if (analyzeEmailBtn) {
+                    analyzeEmailBtn.textContent = 'Analyze email';
+                }
             } else if (data.ai_status === 'skipped') {
                 detailAiStatus.textContent = 'Preview';
+                if (analyzeEmailBtn) {
+                    analyzeEmailBtn.textContent = 'Analyze email';
+                }
             } else {
                 detailAiStatus.textContent = 'AI';
+                if (analyzeEmailBtn) {
+                    analyzeEmailBtn.textContent = 'Re-analyze';
+                }
             }
 
             if (data.is_replied) {
@@ -225,6 +242,80 @@
             detailLoading.classList.add('hidden');
             detailError.textContent = err instanceof Error ? err.message : 'Failed to load email.';
             detailError.classList.remove('hidden');
+        }
+    }
+
+    async function handleAnalyzeOne() {
+        if (!currentOpenId || !currentAnalyzeUrl || !analyzeEmailBtn) {
+            return;
+        }
+
+        const targetId = currentOpenId;
+        analyzeEmailBtn.disabled = true;
+        analyzeEmailBtn.textContent = 'Analyzing...';
+
+        if (detailAnalyzeNote) {
+            detailAnalyzeNote.classList.remove('hidden');
+            detailAnalyzeNote.style.color = '#64748b';
+            detailAnalyzeNote.textContent = 'Asking AI to summarize and score this email...';
+        }
+
+        try {
+            const response = await fetch(currentAnalyzeUrl, {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+            });
+
+            if (!response.ok) {
+                throw new Error('Could not analyze email (HTTP ' + response.status + ').');
+            }
+
+            const data = await response.json();
+
+            if (currentOpenId !== targetId) {
+                return;
+            }
+
+            detailSummary.textContent = data.ai_summary || 'Summary unavailable.';
+            setPriorityBadge(detailPriority, data.priority, data.ai_score ?? 50);
+            detailAiStatus.textContent = data.ai_status === 'done' ? 'AI' : 'Fallback';
+            analyzeEmailBtn.textContent = data.ai_status === 'done' ? 'Re-analyze' : 'Analyze email';
+
+            if (detailAnalyzeNote) {
+                detailAnalyzeNote.classList.remove('hidden');
+                detailAnalyzeNote.style.color = data.ai_status === 'done' ? '#065f46' : '#991b1b';
+                detailAnalyzeNote.textContent = data.message || '';
+            }
+
+            // Keep the matching inbox row in sync without reloading the page.
+            const row = document.querySelector('.mail-row[data-email-id="' + targetId + '"]');
+            if (row) {
+                const rowSummary = row.querySelector('.mail-summary');
+                if (rowSummary) {
+                    rowSummary.textContent = data.ai_summary || '';
+                }
+
+                const rowBadge = row.querySelector('.mail-badges .badge');
+                if (rowBadge) {
+                    const safePriority = ['high', 'medium', 'low'].includes(data.priority) ? data.priority : 'medium';
+                    rowBadge.className = 'badge badge-' + safePriority;
+                    const label = safePriority.charAt(0).toUpperCase() + safePriority.slice(1);
+                    rowBadge.textContent = label + ' · ' + (data.ai_score ?? 50);
+                    rowBadge.title = 'Priority score: ' + (data.ai_score ?? 50) + '/100';
+                }
+            }
+        } catch (err) {
+            analyzeEmailBtn.textContent = 'Analyze email';
+            if (detailAnalyzeNote) {
+                detailAnalyzeNote.classList.remove('hidden');
+                detailAnalyzeNote.style.color = '#991b1b';
+                detailAnalyzeNote.textContent = err instanceof Error ? err.message : 'AI analysis failed.';
+            }
+        } finally {
+            analyzeEmailBtn.disabled = false;
         }
     }
 
@@ -321,6 +412,10 @@
 
     if (deleteSelectedBtn) {
         deleteSelectedBtn.addEventListener('click', handleBulkDelete);
+    }
+
+    if (analyzeEmailBtn) {
+        analyzeEmailBtn.addEventListener('click', handleAnalyzeOne);
     }
 
     if (viewHtmlBtn) {

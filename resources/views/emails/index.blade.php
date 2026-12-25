@@ -194,6 +194,7 @@
                         class="mail-row"
                         data-email-id="{{ $email->id }}"
                         data-detail-url="{{ route('emails.show', $email->id) }}"
+                        data-analyze-url="{{ route('emails.analyze-one', $email->id) }}"
                     >
                         <div class="mail-checkbox-cell">
                             <input
@@ -294,12 +295,16 @@
                     </div>
 
                     <div class="detail-summary-box">
-                        <div class="detail-summary-label">
-                            <span>Summary</span>
-                            <span id="detail-priority" class="badge"></span>
-                            <span id="detail-ai-status" class="text-muted" style="font-weight: 400; text-transform: none;"></span>
+                        <div class="detail-summary-label" style="justify-content: space-between; width: 100%;">
+                            <span style="display: inline-flex; align-items: center; gap: 8px;">
+                                <span>AI Summary</span>
+                                <span id="detail-priority" class="badge"></span>
+                                <span id="detail-ai-status" class="text-muted" style="font-weight: 400; text-transform: none;"></span>
+                            </span>
+                            <button type="button" id="analyze-email-btn" class="btn btn-sm">Analyze email</button>
                         </div>
                         <div id="detail-summary"></div>
+                        <div id="detail-analyze-note" class="text-muted hidden" style="margin-top: 6px; font-size: 12px;"></div>
                     </div>
 
                     <div class="detail-body-controls">
