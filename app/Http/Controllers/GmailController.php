@@ -143,7 +143,11 @@ class GmailController extends Controller
             }
 
             return redirect()
-                ->route('emails.index', ['tab' => $request->input('tab', 'all'), 'sort' => $request->input('sort', 'newest')])
+                ->route('emails.index', array_filter([
+                    'tab' => $request->input('tab', 'all'),
+                    'sort' => $request->input('sort', 'newest'),
+                    'per_page' => $request->input('per_page'),
+                ]))
                 ->with('status', $message);
         } catch (GmailReconnectException $e) {
             return redirect()

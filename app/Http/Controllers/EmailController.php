@@ -172,6 +172,15 @@ class EmailController extends Controller
         $email = $request->user()->emails()->findOrFail($id);
 
         $safeHtmlDocument = $this->htmlSanitizer->wrapForIframe($email->body_html);
+        $plainText = trim((string) $email->body_text);
+
+        // For HTML-only emails, convert sanitized HTML into readable plain text instead of a short snippet.
+        if ($plainText === '' && $email->body_html) {
+            $cleanHtml = $this->htmlSanitizer->sanitize($email->body_html);
+            $withBreaks = (string) preg_replace('/<(br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^>]*>/i', "\n", $cleanHtml);
+            $decoded = html_entity_decode(strip_tags($withBreaks), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $plainText = trim((string) preg_replace("/\n{3,}/", "\n\n", $decoded));
+        }
 
         return response()->json([
             'id' => $email->id,
@@ -188,7 +197,7 @@ class EmailController extends Controller
             'ai_status' => $email->ai_status,
             'has_html' => $safeHtmlDocument !== '',
             'body_html_document' => $safeHtmlDocument,
-            'body_text' => $email->body_text ?? $email->snippet ?? '',
+            'body_text' => $plainText !== '' ? $plainText : (string) ($email->snippet ?? ''),
         ]);
     }
 

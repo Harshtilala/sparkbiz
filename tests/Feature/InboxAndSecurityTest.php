@@ -259,4 +259,23 @@ class InboxAndSecurityTest extends TestCase
         $this->assertSame('high', $email->priority);
         $this->assertSame('Urgent client payment due.', $email->ai_summary);
     }
+
+    public function test_html_only_email_returns_clean_full_plain_text_fallback(): void
+    {
+        $user = User::factory()->create();
+        $email = Email::factory()->for($user)->create([
+            'body_text' => null,
+            'snippet' => 'Short snippet...',
+            'body_html' => '<p>First full paragraph.</p><script>alert(1)</script><p>Second full paragraph.</p>',
+        ]);
+
+        $plainText = (string) $this->actingAs($user)
+            ->getJson(route('emails.show', $email->id))
+            ->assertOk()
+            ->json('body_text');
+
+        $this->assertStringContainsString('First full paragraph.', $plainText);
+        $this->assertStringContainsString('Second full paragraph.', $plainText);
+        $this->assertStringNotContainsString('alert(1)', $plainText);
+    }
 }

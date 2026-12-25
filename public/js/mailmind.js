@@ -100,6 +100,34 @@
         element.textContent = label + ' (' + score + ')';
     }
 
+    function renderIframeHtml(htmlDocument) {
+        // Recreate srcdoc on a visible iframe so Chromium always paints immediately on first open.
+        detailIframe.removeAttribute('srcdoc');
+        detailIframe.classList.remove('hidden');
+        detailPlainText.classList.add('hidden');
+        void detailIframe.offsetHeight;
+        detailIframe.setAttribute('srcdoc', htmlDocument);
+    }
+
+    function updateTabCountAfterDelete(deletedCount) {
+        if (deletedCount <= 0) {
+            return;
+        }
+
+        const allTabCount = document.querySelector('.tabs .tab:first-child .tab-count');
+        const activeTabCount = document.querySelector('.tabs .tab.active .tab-count');
+
+        if (allTabCount) {
+            const currentAll = Math.max(0, Number(allTabCount.textContent) || 0);
+            allTabCount.textContent = String(Math.max(0, currentAll - deletedCount));
+        }
+
+        if (activeTabCount && activeTabCount !== allTabCount) {
+            const currentActive = Math.max(0, Number(activeTabCount.textContent) || 0);
+            activeTabCount.textContent = String(Math.max(0, currentActive - deletedCount));
+        }
+    }
+
     function switchBodyMode(mode) {
         if (mode === 'html' && detailIframe.getAttribute('srcdoc')) {
             detailIframe.classList.remove('hidden');
@@ -177,18 +205,21 @@
 
             detailPlainText.textContent = data.body_text || '';
 
+            // Reveal detailContent FIRST before setting iframe srcdoc (fixes blank iframe on first open).
+            detailLoading.classList.add('hidden');
+            detailContent.classList.remove('hidden');
+
             if (data.has_html && data.body_html_document) {
-                detailIframe.setAttribute('srcdoc', data.body_html_document);
                 viewHtmlBtn.disabled = false;
-                switchBodyMode('html');
+                viewHtmlBtn.classList.add('btn-primary');
+                viewTextBtn.classList.remove('btn-primary');
+                renderIframeHtml(data.body_html_document);
             } else {
                 detailIframe.removeAttribute('srcdoc');
                 viewHtmlBtn.disabled = true;
                 switchBodyMode('text');
             }
 
-            detailLoading.classList.add('hidden');
-            detailContent.classList.remove('hidden');
             detailPane.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
             detailLoading.classList.add('hidden');
@@ -244,6 +275,7 @@
                         closeDetail();
                     }
                 });
+                updateTabCountAfterDelete(payload.deleted_ids.length);
             }
 
             if (!response.ok || payload.reconnect_required) {

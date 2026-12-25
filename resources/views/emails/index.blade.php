@@ -72,6 +72,7 @@
                 @csrf
                 <input type="hidden" name="tab" value="{{ $activeTab }}">
                 <input type="hidden" name="sort" value="{{ $sort }}">
+                <input type="hidden" name="per_page" value="{{ $perPage }}">
                 <input type="hidden" name="load_more" id="load-more-input" value="0">
 
                 <select name="range" class="form-select" aria-label="Sync date range">
@@ -329,5 +330,5 @@
 @endsection
 
 @push('scripts')
-    <script src="{{ asset('js/mailmind.js') }}"></script>
+    <script src="{{ asset('js/mailmind.js') }}?v={{ filemtime(public_path('js/mailmind.js')) }}"></script>
 @endpush
