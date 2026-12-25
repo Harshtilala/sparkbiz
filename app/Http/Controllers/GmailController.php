@@ -124,6 +124,10 @@ class GmailController extends Controller
                 $message .= " ({$stats['duplicates']} duplicate(s) skipped)";
             }
 
+            if (($stats['failed_fetch'] ?? 0) > 0) {
+                $message .= " ({$stats['failed_fetch']} temporarily skipped due to Gmail rate limit)";
+            }
+
             if ($stats['synced'] > 0) {
                 $message .= ". AI analyzed {$stats['ai_analyzed']}";
 

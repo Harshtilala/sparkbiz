@@ -137,18 +137,151 @@ class AiSummaryService
     }
 
     /**
+     * Summarize multiple emails in ONE single AI request (saves Free Tier RPM quota).
+     * Never throws: on API error, rate limit, or bad JSON twice, every email gets a safe fallback.
+     *
+     * @param  array<int, array{id: int, sender: string, subject: string, body: string}>  $items
+     * @return array<int, array{summary: string, score: int, priority: string, status: string}>
+     */
+    public function summarizeBatch(array $items): array
+    {
+        if ($items === []) {
+            return [];
+        }
+
+        $provider = (string) config('mailmind.ai.provider', 'gemini');
+        $perItemMaxChars = min(600, max(200, (int) config('mailmind.ai.max_body_chars', 2000)));
+
+        $fallbacks = [];
+        $compactItems = [];
+
+        foreach ($items as $item) {
+            $id = (int) $item['id'];
+            $cleanBody = $this->cleanBodyText($item['body'], $perItemMaxChars);
+            $fallback = $this->fallbackResult($cleanBody);
+            $fallbacks[$id] = [
+                'summary' => $fallback['summary'],
+                'score' => $fallback['score'],
+                'priority' => $fallback['priority'],
+                'status' => 'fallback',
+            ];
+            $compactItems[] = [
+                'id' => $id,
+                'from' => Str::limit($item['sender'], 80, ''),
+                'subject' => Str::limit($item['subject'], 140, ''),
+                'body' => $cleanBody,
+            ];
+        }
+
+        if (! $this->hasApiKey($provider)) {
+            return $fallbacks;
+        }
+
+        $basePrompt = $this->buildBatchPrompt($compactItems);
+
+        // Attempt 1 + 1 retry if the model returns invalid JSON.
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            $prompt = $attempt === 1
+                ? $basePrompt
+                : $basePrompt."\n\nIMPORTANT: Return ONLY a valid JSON array. Every item must have integer \"id\", non-empty string \"summary\", and integer \"score\" (1 to 100).";
+
+            $callResult = $this->callProvider($provider, $prompt, isBatch: true);
+
+            if ($callResult['error']) {
+                return $fallbacks;
+            }
+
+            $parsedMap = $this->parseBatchJson($callResult['text']);
+
+            if ($parsedMap !== []) {
+                $results = $fallbacks;
+                foreach ($parsedMap as $id => $entry) {
+                    if (! isset($results[$id])) {
+                        continue;
+                    }
+                    $results[$id] = [
+                        'summary' => $entry['summary'],
+                        'score' => $entry['score'],
+                        'priority' => Email::priorityFromScore($entry['score']),
+                        'status' => 'done',
+                    ];
+                }
+
+                return $results;
+            }
+
+            Log::warning('MailMind AI returned invalid batch JSON.', [
+                'provider' => $provider,
+                'attempt' => $attempt,
+            ]);
+        }
+
+        return $fallbacks;
+    }
+
+    /**
+     * Parse a JSON array returned by batch summarization into [id => ['summary', 'score']].
+     *
+     * @return array<int, array{summary: string, score: int}>
+     */
+    public function parseBatchJson(string $rawText): array
+    {
+        $trimmed = trim($rawText);
+
+        if (str_starts_with($trimmed, '```')) {
+            $trimmed = (string) preg_replace('/^```(?:json)?\s*/i', '', $trimmed);
+            $trimmed = (string) preg_replace('/\s*```$/', '', $trimmed);
+            $trimmed = trim($trimmed);
+        }
+
+        $decoded = json_decode($trimmed, true);
+
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        // Support {"items": [...]} wrapper in case a provider wraps arrays in an object.
+        if (isset($decoded['items']) && is_array($decoded['items'])) {
+            $decoded = $decoded['items'];
+        }
+
+        $results = [];
+
+        foreach ($decoded as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+
+            $id = $row['id'] ?? null;
+            $summary = $row['summary'] ?? null;
+            $score = $row['score'] ?? null;
+
+            if (! is_numeric($id) || ! is_string($summary) || trim($summary) === '' || ! is_numeric($score)) {
+                continue;
+            }
+
+            $results[(int) $id] = [
+                'summary' => Str::limit(trim(preg_replace('/\s+/', ' ', $summary) ?? $summary), 280, '...'),
+                'score' => max(1, min(100, (int) round((float) $score))),
+            ];
+        }
+
+        return $results;
+    }
+
+    /**
      * Dispatch request to the configured LLM provider.
      *
      * @return array{text: string, error: bool, stop_batch: bool}
      */
-    protected function callProvider(string $provider, string $prompt): array
+    protected function callProvider(string $provider, string $prompt, bool $isBatch = false): array
     {
         try {
             if ($provider === 'groq') {
-                return $this->callGroq($prompt);
+                return $this->callGroq($prompt, $isBatch);
             }
 
-            return $this->callGemini($prompt);
+            return $this->callGemini($prompt, $isBatch);
         } catch (Throwable $e) {
             Log::warning('MailMind AI request exception.', [
                 'provider' => $provider,
@@ -165,58 +298,106 @@ class AiSummaryService
 
     /**
      * Call Google Gemini via the Interactions REST API with strict JSON schema output.
+     * Automatically falls back to generateContent if Interactions returns 503 or times out.
      *
      * @return array{text: string, error: bool, stop_batch: bool}
      */
-    protected function callGemini(string $prompt): array
+    protected function callGemini(string $prompt, bool $isBatch = false): array
     {
         $apiKey = (string) config('mailmind.ai.gemini.api_key', '');
-        $model = (string) config('mailmind.ai.gemini.model', 'gemini-3.8-flash');
-        $timeout = (int) config('mailmind.ai.timeout_seconds', 20);
+        $model = (string) config('mailmind.ai.gemini.model', 'gemini-3.5-flash-lite');
+        $timeout = (int) config('mailmind.ai.timeout_seconds', 25);
 
-        $response = Http::timeout($timeout)
+        $itemSchema = [
+            'type' => 'object',
+            'properties' => [
+                'summary' => [
+                    'type' => 'string',
+                    'description' => '1-2 short sentences summarizing the email.',
+                ],
+                'score' => [
+                    'type' => 'integer',
+                    'minimum' => 1,
+                    'maximum' => 100,
+                    'description' => 'Importance score from 1 (spam/low) to 100 (urgent/high).',
+                ],
+            ],
+            'required' => ['summary', 'score'],
+        ];
+
+        if ($isBatch) {
+            $itemSchema['properties']['id'] = ['type' => 'integer'];
+            $itemSchema['required'][] = 'id';
+        }
+
+        $schema = $isBatch
+            ? ['type' => 'array', 'items' => $itemSchema]
+            : $itemSchema;
+
+        try {
+            $response = Http::connectTimeout(8)
+                ->timeout($timeout)
+                ->withHeaders([
+                    'x-goog-api-key' => $apiKey,
+                    'Content-Type' => 'application/json',
+                ])
+                ->post('https://generativelanguage.googleapis.com/v1beta/interactions', [
+                    'model' => $model,
+                    'input' => $prompt,
+                    'response_format' => [
+                        'type' => 'text',
+                        'mime_type' => 'application/json',
+                        'schema' => $schema,
+                    ],
+                ]);
+
+            if ($response->successful()) {
+                return [
+                    'text' => $this->extractGeminiText($response),
+                    'error' => false,
+                    'stop_batch' => false,
+                ];
+            }
+
+            // If Interactions endpoint is overloaded (503/500), try generateContent once.
+            if (! in_array($response->status(), [500, 502, 503, 504], true)) {
+                return $this->handleFailedResponse('gemini', $response);
+            }
+        } catch (Throwable $e) {
+            Log::warning('MailMind Gemini Interactions timeout/exception, trying generateContent fallback.', [
+                'model' => $model,
+                'message' => $e->getMessage(),
+            ]);
+        }
+
+        $fallbackResponse = Http::connectTimeout(8)
+            ->timeout($timeout)
             ->withHeaders([
                 'x-goog-api-key' => $apiKey,
                 'Content-Type' => 'application/json',
             ])
-            ->post('https://generativelanguage.googleapis.com/v1beta/interactions', [
-                'model' => $model,
-                'input' => $prompt,
-                'response_format' => [
-                    'type' => 'text',
-                    'mime_type' => 'application/json',
-                    'schema' => [
-                        'type' => 'object',
-                        'properties' => [
-                            'summary' => [
-                                'type' => 'string',
-                                'description' => '1-2 short sentences summarizing the email.',
-                            ],
-                            'score' => [
-                                'type' => 'integer',
-                                'minimum' => 1,
-                                'maximum' => 100,
-                                'description' => 'Importance score from 1 (spam/low) to 100 (urgent/high).',
-                            ],
-                        ],
-                        'required' => ['summary', 'score'],
-                    ],
+            ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
+                'contents' => [
+                    ['parts' => [['text' => $prompt]]],
+                ],
+                'generationConfig' => [
+                    'responseMimeType' => 'application/json',
                 ],
             ]);
 
-        if (! $response->successful()) {
-            return $this->handleFailedResponse('gemini', $response);
+        if (! $fallbackResponse->successful()) {
+            return $this->handleFailedResponse('gemini', $fallbackResponse);
         }
 
         return [
-            'text' => $this->extractGeminiText($response),
+            'text' => $this->extractGeminiText($fallbackResponse),
             'error' => false,
             'stop_batch' => false,
         ];
     }
 
     /**
-     * Extract the final text output from the Gemini Interactions REST response.
+     * Extract text output from either Interactions API ("steps") or generateContent ("candidates").
      */
     protected function extractGeminiText(Response $response): string
     {
@@ -238,7 +419,7 @@ class AiSummaryService
             }
         }
 
-        return '';
+        return (string) $response->json('candidates.0.content.parts.0.text', '');
     }
 
     /**
@@ -246,13 +427,18 @@ class AiSummaryService
      *
      * @return array{text: string, error: bool, stop_batch: bool}
      */
-    protected function callGroq(string $prompt): array
+    protected function callGroq(string $prompt, bool $isBatch = false): array
     {
         $apiKey = (string) config('mailmind.ai.groq.api_key', '');
         $model = (string) config('mailmind.ai.groq.model', 'llama-3.3-70b-versatile');
-        $timeout = (int) config('mailmind.ai.timeout_seconds', 20);
+        $timeout = (int) config('mailmind.ai.timeout_seconds', 25);
 
-        $response = Http::timeout($timeout)
+        $systemMessage = $isBatch
+            ? 'Return only a JSON object {"items": [{"id": number, "summary": "1-2 line summary", "score": 1-100}, ...]}.'
+            : 'Return only a JSON object with keys "summary" (1-2 lines string) and "score" (integer 1-100).';
+
+        $response = Http::connectTimeout(8)
+            ->timeout($timeout)
             ->withToken($apiKey)
             ->post('https://api.groq.com/openai/v1/chat/completions', [
                 'model' => $model,
@@ -260,7 +446,7 @@ class AiSummaryService
                 'messages' => [
                     [
                         'role' => 'system',
-                        'content' => 'Return only a JSON object with keys "summary" (1-2 lines string) and "score" (integer 1-100).',
+                        'content' => $systemMessage,
                     ],
                     [
                         'role' => 'user',
@@ -306,6 +492,24 @@ class AiSummaryService
             'error' => true,
             'stop_batch' => $stopBatch,
         ];
+    }
+
+    /**
+     * Build the prompt for summarizing multiple emails in one call.
+     *
+     * @param  array<int, array{id: int, from: string, subject: string, body: string}>  $compactItems
+     */
+    protected function buildBatchPrompt(array $compactItems): string
+    {
+        $json = json_encode($compactItems, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return implode("\n", [
+            'For EACH email in the JSON list below, write a clear 1-2 line summary and assign an importance score from 1 to 100.',
+            'Scoring guide: 70-100 = High (urgent, invoice/payment, deadline, security alert, client/work action needed), 40-69 = Medium (useful update, receipt, order status, normal thread), 1-39 = Low (newsletter, promo, marketing, social alert, spam).',
+            'Return ONLY valid JSON array of objects: [{"id": <same id>, "summary": "<1-2 lines>", "score": <1-100>}].',
+            '',
+            "Emails:\n{$json}",
+        ]);
     }
 
     /**

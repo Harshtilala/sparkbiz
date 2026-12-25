@@ -253,14 +253,21 @@ class GmailService
 
         $duplicates = count($messageIds) - count($newIds);
         $createdEmails = [];
+        $retryIds = [];
+        $failedFetch = 0;
 
-        // Fetch full details in small concurrent batches of 4 to avoid Gmail 403 rate limits.
-        foreach (array_chunk($newIds, 4) as $batch) {
+        // Fetch full details in gentle batches of 3 to avoid Gmail 403 per-second rate limits.
+        foreach (array_chunk($newIds, 3) as $batchIndex => $batch) {
+            if ($batchIndex > 0) {
+                usleep(150_000);
+            }
+
             $responses = Http::pool(function (Pool $pool) use ($batch, $accessToken): array {
                 $requests = [];
                 foreach ($batch as $messageId) {
                     $requests[$messageId] = $pool->as($messageId)
                         ->withToken($accessToken)
+                        ->connectTimeout(8)
                         ->timeout(20)
                         ->get(self::GMAIL_API_BASE.'/messages/'.urlencode($messageId), [
                             'format' => 'full',
@@ -274,6 +281,8 @@ class GmailService
                 $response = $responses[$messageId] ?? null;
 
                 if (! $response instanceof Response) {
+                    $retryIds[] = $messageId;
+
                     continue;
                 }
 
@@ -283,7 +292,14 @@ class GmailService
                     throw new GmailReconnectException;
                 }
 
+                if (in_array($response->status(), [403, 429, 500, 502, 503], true)) {
+                    $retryIds[] = $messageId;
+
+                    continue;
+                }
+
                 if (! $response->successful()) {
+                    $failedFetch++;
                     Log::warning('Gmail messages.get failed.', [
                         'message_id' => $messageId,
                         'status' => $response->status(),
@@ -292,28 +308,10 @@ class GmailService
                     continue;
                 }
 
-                $parsed = $this->parseMessagePayload($response->json());
-
-                if ($parsed === null) {
+                $email = $this->saveFetchedMessage($user, $response->json());
+                if ($email === null) {
                     continue;
                 }
-
-                // firstOrCreate combined with the DB unique index guarantees zero duplicates.
-                $email = Email::query()->firstOrCreate(
-                    [
-                        'user_id' => $user->id,
-                        'gmail_message_id' => $parsed['gmail_message_id'],
-                    ],
-                    array_merge($parsed, [
-                        'user_id' => $user->id,
-                        'ai_summary' => $parsed['snippet'] !== ''
-                            ? $parsed['snippet']
-                            : 'Open the email to read its contents.',
-                        'ai_score' => 50,
-                        'priority' => Email::priorityFromScore(50),
-                        'ai_status' => 'skipped',
-                    ])
-                );
 
                 if ($email->wasRecentlyCreated) {
                     $createdEmails[] = $email;
@@ -323,7 +321,29 @@ class GmailService
             }
         }
 
-        // Summarize ONLY the newest newly-synced emails to stay within AI free-tier limits.
+        // Retry rate-limited messages (403/429/5xx) sequentially with backoff so we get all 200.
+        foreach ($retryIds as $messageId) {
+            $fetched = $this->fetchSingleMessageWithRetry($account, $accessToken, $messageId);
+
+            if ($fetched === null) {
+                $failedFetch++;
+
+                continue;
+            }
+
+            $email = $this->saveFetchedMessage($user, $fetched);
+            if ($email === null) {
+                continue;
+            }
+
+            if ($email->wasRecentlyCreated) {
+                $createdEmails[] = $email;
+            } else {
+                $duplicates++;
+            }
+        }
+
+        // Summarize ONLY the newest newly-synced emails in ONE single AI batch request.
         $aiStats = $this->summarizeNewestEmails($createdEmails);
 
         $account->forceFill([
@@ -337,11 +357,88 @@ class GmailService
         return [
             'synced' => count($createdEmails),
             'duplicates' => $duplicates,
+            'failed_fetch' => $failedFetch,
             'ai_analyzed' => $aiStats['analyzed'],
             'ai_fallback' => $aiStats['fallback'],
             'has_more' => $hasMore,
             'range' => $range,
         ];
+    }
+
+    /**
+     * Retry a single Gmail message fetch sequentially with short backoff on 403/429/5xx.
+     *
+     * @return array<string, mixed>|null
+     */
+    protected function fetchSingleMessageWithRetry(GmailAccount $account, string $accessToken, string $messageId): ?array
+    {
+        $delaysMicros = [500_000, 1_200_000];
+
+        foreach ($delaysMicros as $delay) {
+            usleep($delay);
+
+            $response = Http::withToken($accessToken)
+                ->connectTimeout(8)
+                ->timeout(20)
+                ->get(self::GMAIL_API_BASE.'/messages/'.urlencode($messageId), [
+                    'format' => 'full',
+                ]);
+
+            if ($response->status() === 401) {
+                $this->markNeedsReconnect($account);
+
+                throw new GmailReconnectException;
+            }
+
+            if ($response->successful()) {
+                return $response->json();
+            }
+
+            if (! in_array($response->status(), [403, 429, 500, 502, 503], true)) {
+                Log::warning('Gmail messages.get retry failed.', [
+                    'message_id' => $messageId,
+                    'status' => $response->status(),
+                ]);
+
+                return null;
+            }
+        }
+
+        Log::warning('Gmail messages.get failed after retries.', [
+            'message_id' => $messageId,
+        ]);
+
+        return null;
+    }
+
+    /**
+     * Parse and store a fetched Gmail message without creating duplicates.
+     *
+     * @param  array<string, mixed>|null  $payload
+     */
+    protected function saveFetchedMessage(User $user, ?array $payload): ?Email
+    {
+        $parsed = $this->parseMessagePayload($payload);
+
+        if ($parsed === null) {
+            return null;
+        }
+
+        return Email::query()->firstOrCreate(
+            [
+                'user_id' => $user->id,
+                'gmail_message_id' => $parsed['gmail_message_id'],
+            ],
+            array_merge($parsed, [
+                'user_id' => $user->id,
+                'ai_summary' => $parsed['snippet'] !== ''
+                    ? $parsed['snippet']
+                    : 'Open the email to read its contents.',
+                'ai_score' => 50,
+                'priority' => Email::priorityFromScore(50),
+                'ai_status' => 'skipped',
+            ])
+        );
     }
 
     /**
@@ -422,25 +519,38 @@ class GmailService
         $limit = max(0, (int) config('mailmind.ai.max_emails_per_sync', 15));
         $targets = array_slice($createdEmails, 0, $limit);
 
+        if ($targets === []) {
+            return ['analyzed' => 0, 'fallback' => 0];
+        }
+
+        $batchInput = [];
+        foreach ($targets as $email) {
+            $batchInput[] = [
+                'id' => $email->id,
+                'sender' => (string) ($email->sender_raw ?: $email->sender_email ?: 'Unknown'),
+                'subject' => $email->subject,
+                'body' => $email->body_text ?: ($email->body_html ?: (string) $email->snippet),
+            ];
+        }
+
+        // Send all target emails in ONE single AI request to stay under Free Tier RPM limits.
+        $results = $this->aiSummaryService->summarizeBatch($batchInput);
+
         $analyzed = 0;
         $fallback = 0;
-        $stopBatch = false;
 
         foreach ($targets as $email) {
-            $bodyForAi = $email->body_text ?: ($email->body_html ?: (string) $email->snippet);
+            $result = $results[$email->id] ?? null;
 
-            if ($stopBatch) {
-                $result = $this->aiSummaryService->fallbackResult($bodyForAi, stopBatch: true, status: 'fallback');
-            } else {
-                $result = $this->aiSummaryService->summarize(
-                    sender: (string) ($email->sender_raw ?: $email->sender_email ?: 'Unknown'),
-                    subject: $email->subject,
-                    plainBody: $bodyForAi,
-                );
-
-                if ($result['stop_batch']) {
-                    $stopBatch = true;
-                }
+            if ($result === null) {
+                $bodyForAi = $email->body_text ?: ($email->body_html ?: (string) $email->snippet);
+                $fb = $this->aiSummaryService->fallbackResult($bodyForAi, status: 'fallback');
+                $result = [
+                    'summary' => $fb['summary'],
+                    'score' => $fb['score'],
+                    'priority' => $fb['priority'],
+                    'status' => 'fallback',
+                ];
             }
 
             $email->forceFill([

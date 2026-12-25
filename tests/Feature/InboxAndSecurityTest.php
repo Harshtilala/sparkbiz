@@ -239,7 +239,9 @@ class InboxAndSecurityTest extends TestCase
                     [
                         'type' => 'model_output',
                         'content' => [
-                            ['type' => 'text', 'text' => '{"summary":"Urgent client payment due.","score":91}'],
+                            ['type' => 'text', 'text' => json_encode([
+                                ['id' => $email->id, 'summary' => 'Urgent client payment due.', 'score' => 91],
+                            ])],
                         ],
                     ],
                 ],

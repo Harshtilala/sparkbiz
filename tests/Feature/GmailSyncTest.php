@@ -124,12 +124,18 @@ class GmailSyncTest extends TestCase
             if (str_contains($request->url(), 'generativelanguage.googleapis.com')) {
                 $aiCalls++;
 
+                $m1Id = Email::query()->where('gmail_message_id', 'm1')->value('id');
+                $m2Id = Email::query()->where('gmail_message_id', 'm2')->value('id');
+
                 return Http::response([
                     'steps' => [
                         [
                             'type' => 'model_output',
                             'content' => [
-                                ['type' => 'text', 'text' => '{"summary":"Short AI summary.","score":82}'],
+                                ['type' => 'text', 'text' => json_encode([
+                                    ['id' => $m1Id, 'summary' => 'Short AI summary.', 'score' => 82],
+                                    ['id' => $m2Id, 'summary' => 'Promo email summary.', 'score' => 28],
+                                ])],
                             ],
                         ],
                     ],
@@ -139,13 +145,13 @@ class GmailSyncTest extends TestCase
             return Http::response([], 404);
         });
 
-        // First sync: 3 new emails, only 2 newest get AI calls, has_more_mails = true.
+        // First sync: 3 new emails, only 2 newest sent in ONE single AI batch call, has_more_mails = true.
         $this->actingAs($user)
             ->post(route('gmail.sync'), ['range' => '3'])
             ->assertRedirect();
 
         $this->assertDatabaseCount('emails', 3);
-        $this->assertSame(2, $aiCalls);
+        $this->assertSame(1, $aiCalls);
         $this->assertTrue($user->gmailAccount->fresh()->has_more_mails);
 
         $m1 = Email::query()->where('gmail_message_id', 'm1')->firstOrFail();
@@ -158,6 +164,7 @@ class GmailSyncTest extends TestCase
 
         $m2 = Email::query()->where('gmail_message_id', 'm2')->firstOrFail();
         $this->assertSame('promotions', $m2->category);
+        $this->assertSame('low', $m2->priority);
         $this->assertSame('done', $m2->ai_status);
 
         $m3 = Email::query()->where('gmail_message_id', 'm3')->firstOrFail();
@@ -170,7 +177,46 @@ class GmailSyncTest extends TestCase
             ->assertRedirect();
 
         $this->assertDatabaseCount('emails', 3);
-        $this->assertSame(2, $aiCalls);
+        $this->assertSame(1, $aiCalls);
+    }
+
+    public function test_sync_retries_gmail_403_rate_limit_messages_instead_of_dropping_them(): void
+    {
+        $user = User::factory()->create();
+        GmailAccount::factory()->for($user)->create();
+
+        $m1Attempts = 0;
+
+        Http::fake(function (Request $request) use (&$m1Attempts) {
+            if (str_contains($request->url(), '/messages?')) {
+                return Http::response([
+                    'messages' => [['id' => 'm1']],
+                ]);
+            }
+
+            if (str_contains($request->url(), '/messages/m1')) {
+                $m1Attempts++;
+                if ($m1Attempts === 1) {
+                    return Http::response(['error' => 'rateLimitExceeded'], 403);
+                }
+
+                return Http::response($this->makeGmailMessage('m1', 't1', 'Boss <b@co.com>', 'Recovered', 'Body text', '<p>Body</p>', ['INBOX'], now()));
+            }
+
+            if (str_contains($request->url(), 'generativelanguage.googleapis.com')) {
+                return Http::response([], 429);
+            }
+
+            return Http::response([], 404);
+        });
+
+        $this->actingAs($user)
+            ->post(route('gmail.sync'), ['range' => '1'])
+            ->assertRedirect()
+            ->assertSessionHas('status');
+
+        $this->assertSame(2, $m1Attempts);
+        $this->assertDatabaseHas('emails', ['gmail_message_id' => 'm1', 'subject' => 'Recovered']);
     }
 
     public function test_ai_rate_limit_never_breaks_sync(): void
