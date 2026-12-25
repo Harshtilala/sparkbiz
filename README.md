@@ -1,63 +1,61 @@
 # MailMind
 
-MailMind is a simple, clean AI-powered Gmail dashboard built with **Laravel 13 (PHP 8.5)** and **MySQL** (or SQLite). Users connect their Gmail account with Google OAuth 2.0, sync emails in controlled batches, read AI-generated 1–2 line summaries with High / Medium / Low priority scores, browse by Gmail category, safely preview HTML emails, and bulk-delete emails to Gmail Trash.
+MailMind is a simple AI-powered Gmail dashboard built with **Laravel 13** and **MySQL**.
+
+You can sign up, get approved by an admin, connect your Gmail account, sync your emails, read short AI summaries with priority badges (**High / Medium / Low**), browse by category, search emails, safely view HTML emails, and delete emails in bulk (moved to Gmail Trash).
 
 ---
 
-## 1. Tech Stack & Why
+## 1. Tech Stack (and Why)
 
-| Layer | Choice | Why |
-|---|---|---|
-| Backend | Laravel 13 (PHP 8.5) | Built-in auth sessions, CSRF, encryption casts, HTTP client (`Http::pool`), validation, migrations, and PHPUnit testing. |
-| Database | MySQL (XAMPP) / SQLite | Relational schema with foreign keys, composite indexes, and a unique `(user_id, gmail_message_id)` constraint to guarantee no duplicate emails. |
-| Gmail Integration | Google OAuth 2.0 + Gmail REST API (via Laravel `Http`) | Avoids heavy SDK dependencies (`google/apiclient`) and keeps OAuth token refresh, scopes, and error handling easy to read and explain. |
-| AI Provider | Google Gemini Interactions API (`gemini-3.8-flash`), optional Groq (`llama-3.3-70b-versatile`) | Free-tier friendly JSON output with strict schema validation, single retry on invalid JSON, and safe fallback so AI errors never break sync. |
-| Frontend | Blade templates + plain CSS (`public/css/mailmind.css`) + vanilla JS (`public/js/mailmind.js`) | Clean, fast, human-maintained webmail layout with **no Node/Vite build step required** to run locally. |
-| HTML Safety | PHP `DOMDocument` allowlist (`HtmlSanitizer`) + `<iframe sandbox="">` | Defense-in-depth against XSS inside untrusted HTML emails. |
+- **Laravel 13 (PHP 8.5):** Simple MVC structure with built-in auth, CSRF protection, validation, encryption, and HTTP client.
+- **MySQL (or SQLite):** Stores users, encrypted Gmail tokens, and synced emails with a unique constraint to stop duplicates.
+- **Google OAuth 2.0 + Gmail REST API:** Uses Laravel's `Http` client directly (no heavy SDK needed).
+- **Gemini API (`gemini-3.5-flash-lite`) or Groq:** Free-tier AI used to create 1–2 line summaries and priority scores (`1–100`).
+- **Blade + Plain CSS & JavaScript:** Clean UI with no Node/Vite build step needed.
 
 ---
 
-## 2. Feature Status (Done / Partial / Skipped)
+## 2. What Is Done, Partial, and Skipped
 
-### Must-Have Features — Done
-- **A. Login and admin approval:** Email/password registration and login, session regeneration, logout, `Pending approval` page for new users, `.env`-driven `ADMIN_EMAILS` auto-approval, and admin `/admin/users` page to approve/revoke users.
-- **B. Gmail connect and sync:** Google OAuth 2.0 (`access_type=offline`, `prompt=consent`, CSRF `state` verification), encrypted access/refresh token storage, date range selector (`1 / 3 / 6 / 12 months`, `all`), max **200 mails per click**, `Load next 200` pagination indicator when more remain, duplicate prevention via `whereIn` + DB unique index, stores sender, subject, text + HTML bodies, thread ID, Gmail category, and date, and shows **Reconnect Gmail** when tokens expire/are revoked.
-- **C. AI summary and priority:** Requests JSON `{ "summary": "...", "score": 1-100 }`, maps `High >= 70`, `Medium >= 40`, else `Low`, retries **once** on invalid JSON, falls back safely on error/429 rate limit without breaking sync, and analyzes **only the newest `AI_MAX_EMAILS_PER_SYNC` (default 15) newly synced emails per sync**.
-- **D. Mail list and detail:** Tabs for `All`, `Primary`, `Promotions`, `Social`, `Updates`, `Forums`, `Spam`, `Replied` with counts; newest-first default with `Highest priority first` toggle; compact rows showing sender, subject, summary, priority badge, and replied icon; **full email body loads only when opened** via `GET /emails/{id}`; HTML emails sanitized server-side and rendered inside `<iframe sandbox="">` with a Plain Text toggle.
-- **E. Delete:** Checkboxes + `Select all` + `Delete` button calling `DELETE /emails/bulk` (max **200 IDs per request**), strictly scoped to the authenticated user, moves each email to Gmail Trash first, removes from DB only after Gmail confirms (or returns `404`), and returns exact `deleted_ids`.
-- **F. Security:** Strict per-user scoping on every query (`$request->user()->emails()`), encrypted tokens hidden from JSON serialization, OAuth CSRF `state` check (`hash_equals`), CSRF protection on all mutations, rate limiting on login/register/sync, no secrets committed in Git, and complete `.env.example`.
+### Done (All Must-Have Features A–F)
+- **A. Login & Admin Approval:** Register, login, logout, `Pending approval` page for new users, auto-approved admin emails from `.env` (`ADMIN_EMAILS`), and an admin page (`/admin/users`) to approve or revoke users.
+- **B. Gmail Connect & Sync:** Google OAuth 2.0 with encrypted refresh tokens, sync date range (`1 / 3 / 6 / 12 months / all`), cap of **200 emails per click**, `Load next 200` button when more remain, duplicate prevention, and `Reconnect Gmail` banner if the token expires.
+- **C. AI Summary & Priority:** Returns JSON with a 1–2 line summary and score (`High ≥ 70`, `Medium ≥ 40`, `Low < 40`). Retries once on bad JSON, falls back safely on errors/rate limits (sync never breaks), and analyzes only the newest 15 emails per sync.
+- **D. Mail List & Detail:** Tabs (`All`, `Primary`, `Promotions`, `Social`, `Updates`, `Forums`, `Spam`, `Replied`), `Newest first` / `Highest priority first` toggle, search bar, pagination (`25 / 50 / 100 / 200`), lazy body loading (full body loads only when opened), safe HTML preview, and a per-email **Analyze email** button inside the reading pane.
+- **E. Bulk Delete:** Checkboxes + `Select all` + `Delete` (max 200 per request). Moves only your own emails to **Gmail Trash** first, then removes them from the database, and returns the exact deleted IDs.
+- **F. Security:** Every query is scoped to the logged-in user, tokens are encrypted and hidden, OAuth `state` is checked, CSRF & rate limiting are enabled, and no secrets are in the repo.
 
-### Partial Notes
-- **Replied tab & icon:** The `Replied` tab, `is_replied` DB column, and replied icon are implemented in Must-Have D. Because the Should-Have *AI reply* feature is intentionally skipped, no replies are sent from inside MailMind yet, so newly synced messages default to `is_replied = false`.
+### Partial
+- **Replied tab & icon:** The `Replied` tab and icon are built, but because sending replies is skipped (see below), newly synced emails default to not replied.
 
-### Should-Have Features — Skipped (per request)
-- **AI reply** (draft/generate/send replies in-thread with `In-Reply-To` / `References` headers) — skipped.
-- **AI agent chat** (natural-language inbox search/Q&A) — skipped.
-- **Suggestion chips** (local zero-token quick insights) — skipped.
+### Skipped (Should-Have)
+- AI reply (generate/send in thread)
+- AI agent chat
+- Suggestion chips
 
 ---
 
 ## 3. Setup Steps
 
-### Prerequisites
-- PHP >= 8.3 (tested on PHP 8.5.8) with `curl`, `dom`, `mbstring`, `openssl`, `pdo_mysql` (or `pdo_sqlite`)
-- Composer >= 2
-- MySQL (e.g., XAMPP) or SQLite
+### Requirements
+- PHP 8.3+
+- Composer
+- MySQL (e.g. XAMPP) or SQLite
 
-### Step 1: Clone and install dependencies
+### Step 1: Install project
 ```bash
-git clone <your-repo-url>
-cd SparkBiz
+git clone https://github.com/Harshtilala/sparkbiz.git
+cd sparkbiz
 composer install
 ```
 
-### Step 2: Configure `.env`
+### Step 2: Create `.env`
 ```bash
 cp .env.example .env
 php artisan key:generate
 ```
-
-Open `.env` and fill in your values:
+Update these values in `.env`:
 ```env
 APP_NAME=MailMind
 APP_URL=http://localhost:8000
@@ -70,118 +68,92 @@ DB_USERNAME=root
 DB_PASSWORD=
 
 ADMIN_EMAILS=sparkbiz@gmail.com,harshtilala010@gmail.com
-ADMIN_SEED_PASSWORD=
 
 GOOGLE_CLIENT_ID=your-google-client-id
 GOOGLE_CLIENT_SECRET=your-google-client-secret
 GOOGLE_REDIRECT_URI=http://localhost:8000/gmail/callback
 
-SYNC_MAX_MAILS=200
-
 AI_PROVIDER=gemini
-AI_MAX_EMAILS_PER_SYNC=15
-AI_MAX_BODY_CHARS=2000
-AI_TIMEOUT_SECONDS=20
-
 GEMINI_API_KEY=your-gemini-api-key
-GEMINI_MODEL=gemini-3.8-flash
-
-# Optional alternative (set AI_PROVIDER=groq to use Groq)
-GROQ_API_KEY=
-GROQ_MODEL=llama-3.3-70b-versatile
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
-> Make sure the database (`SparkBiz` for MySQL) exists before migrating.
+*(Optional: To use Groq instead of Gemini, set `AI_PROVIDER=groq` and add `GROQ_API_KEY`.)*
 
-### Step 3: Migrate and seed test/admin accounts
+### Step 3: Database & Seed
+Make sure the `SparkBiz` database exists in MySQL, then run:
 ```bash
 php artisan migrate
 php artisan db:seed
 ```
 
-Optional: to preview the inbox UI with 8 sample emails (including an XSS test email inside Spam) before connecting Google OAuth:
+*(Optional preview data without Gmail OAuth:)*
 ```bash
 php artisan db:seed --class=DemoEmailSeeder
 ```
 
-### Step 4: Configure Google OAuth 2.0
+### Step 4: Set Up Google OAuth 2.0
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create/select a project.
 2. Go to **APIs & Services → Library** and enable **Gmail API**.
-3. Go to **APIs & Services → OAuth consent screen**:
-   - Choose **External** (or Internal for Workspace).
-   - Add the scope: `https://www.googleapis.com/auth/gmail.modify`.
-   - Under **Test users**, add every Gmail address you will test with (required while app status is *Testing*).
-4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
-   - Application type: **Web application**.
-   - Authorized redirect URI: `http://localhost:8000/gmail/callback` (must match `GOOGLE_REDIRECT_URI` exactly).
-5. Copy **Client ID** and **Client Secret** into `.env`.
+3. Go to **Google Auth Platform → Branding** and fill in App name and emails.
+4. Go to **Google Auth Platform → Data Access** and add this scope:
+   `https://www.googleapis.com/auth/gmail.modify`
+5. Go to **Google Auth Platform → Audience**:
+   - Keep **Testing** mode and add your Gmail address under **Test users**, OR click **PUBLISH APP** to allow any Gmail account.
+6. Go to **Google Auth Platform → Clients → Create Client** (Web application):
+   - Add this **Authorized redirect URI**: `http://localhost:8000/gmail/callback`
+7. Copy the **Client ID** and **Client Secret** into your local `.env`.
 
-### Step 5: Get a free AI API key
-- **Gemini (default):** Create a key in [Google AI Studio](https://aistudio.google.com/apikey) and paste it into `GEMINI_API_KEY`.
-- **Groq (optional):** Create a key in [Groq Console](https://console.groq.com/keys), set `AI_PROVIDER=groq`, and paste it into `GROQ_API_KEY`.
+### Step 5: Get a Free AI Key
+- **Gemini:** https://aistudio.google.com/apikey
+- **Groq (optional):** https://console.groq.com/keys
 
-### Step 6: Run the app
+### Step 6: Run the App
 ```bash
+php artisan config:clear
 php artisan serve
 ```
-Visit `http://localhost:8000`.
+Open: `http://localhost:8000`
 
 ---
 
-## 4. Test / Admin Login Accounts
+## 4. Test / Admin Login
 
 After running `php artisan db:seed`:
 
 | Role | Email | Password | Status |
 |---|---|---|---|
-| Admin (`.env`) | `sparkbiz@gmail.com` | `Admin@12345` *(or your `ADMIN_SEED_PASSWORD`)* | Auto-approved |
-| Admin (`.env`) | `harshtilala010@gmail.com` | `Admin@12345` *(or your `ADMIN_SEED_PASSWORD`)* | Auto-approved |
-| Regular user | `pending@example.com` | `User@12345` | Pending approval |
+| Admin | `sparkbiz@gmail.com` | `Admin@12345` | Approved (Admin) |
+| Admin | `harshtilala010@gmail.com` | `Admin@12345` | Approved (Admin) |
+| Demo User | `pending@example.com` | `User@12345` | Pending approval |
 
-> These passwords are only for local development/evaluation. Set a strong `ADMIN_SEED_PASSWORD` or register your own accounts before deploying anywhere.
-
----
-
-## 5. Key Engineering Decisions
-
-1. **Token Limits & AI Reliability (`AiSummaryService`)**
-   - Sync pulls up to `200` messages per click, but AI only summarizes the **newest `15` newly inserted emails** per sync (`AI_MAX_EMAILS_PER_SYNC`).
-   - Each email body is stripped of HTML and truncated to `2000` characters (`AI_MAX_BODY_CHARS`) to keep token usage predictable on free tiers.
-   - Requests ask for strict JSON `{ "summary", "score" }`. If parsing fails, the service retries **once** with a stricter reminder. If it fails again, times out, or hits `401/403/429`, it falls back safely to a message preview + score `50` (`Medium`).
-   - On `401/403/429`, a batch circuit-breaker stops making further AI calls for that sync so syncing finishes immediately.
-
-2. **Duplicate Prevention (`GmailService` + DB Constraint)**
-   - First, `syncEmails()` checks which Gmail message IDs already exist for the current user (`whereIn('gmail_message_id', $messageIds)`) so already-synced messages are skipped before calling `messages.get`.
-   - Second, messages are saved with `firstOrCreate()` backed by a database-level `UNIQUE(user_id, gmail_message_id)` index, so even concurrent sync clicks cannot insert duplicate rows.
-
-3. **Safe HTML Email Rendering (`HtmlSanitizer` + Sandboxed Iframe)**
-   - **Server-side allowlist:** `HtmlSanitizer` parses HTML with PHP's `DOMDocument`, removes dangerous elements completely (`script`, `style`, `iframe`, `object`, `embed`, `form`, `svg`, `math`, comments, etc.), strips all inline `on*` event handlers and `style` attributes, and allows only `http://`, `https://`, and `mailto:` links (forcing `target="_blank" rel="noopener noreferrer nofollow"`).
-   - **Client-side isolation:** Sanitized HTML is wrapped with a strict `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http:; style-src 'unsafe-inline';">` and displayed inside `<iframe sandbox="" srcdoc="...">` (no scripts, no forms, no same-origin access, no popups).
-
-4. **Lazy Loading Email Bodies**
-   - The inbox list query (`EmailController@index`) explicitly omits `body_text` and `body_html`.
-   - Clicking a row calls `GET /emails/{id}`, which loads and sanitizes the full body only for that opened message.
-
-5. **Safe Token Storage & Minimal OAuth Scope**
-   - Only `https://www.googleapis.com/auth/gmail.modify` is requested (allows reading and moving to Trash, not permanent delete).
-   - `access_token` and `refresh_token` use Laravel's `encrypted` Eloquent cast (AES-256 via `APP_KEY`) and are listed in `$hidden`.
+*(Change these passwords before using in production.)*
 
 ---
 
-## 6. Running Tests
+## 5. Key Decisions
+
+- **Token Limits:** Sync analyzes only the newest `15` new emails per click in **one batch API call** (to avoid free-tier 429 rate limits). Long email bodies are trimmed before sending to AI. If AI fails or returns bad JSON twice, it falls back safely so sync never breaks.
+- **Duplicate Prevention:** Before fetching email details, MailMind skips `gmail_message_id` values that already exist for the user. The database also has a `UNIQUE(user_id, gmail_message_id)` index with `firstOrCreate()`.
+- **HTML Safety:** Email HTML is cleaned on the server using PHP `DOMDocument` (`HtmlSanitizer` removes `<script>`, `<iframe>`, `<form>`, `on*` handlers, `style`, and `javascript:` links), then shown inside a sandboxed `<iframe sandbox="">` with a strict Content-Security-Policy.
+- **Token Security:** Only `gmail.modify` scope is requested. Access and refresh tokens are encrypted with `APP_KEY` and hidden from JSON responses.
+
+---
+
+## 6. Known Issues
+
+- **Google Testing Mode:** Refresh tokens expire after 7 days in Testing mode. MailMind detects this automatically and shows a **Reconnect Gmail** button.
+- **Gmail Rate Limits on Large Syncs:** Fetching 200 fresh emails at once can occasionally trigger temporary `403` limits from Google; MailMind uses small batches (3 at a time) with automatic retry/backoff to minimize skipped messages.
+- **Sync Runs in Request:** Syncing 200 new emails runs synchronously inside the web request; moving it to a background queue is a good future improvement.
+- **Replied Tab:** Empty unless replies are added later (AI reply is skipped).
+
+---
+
+## 7. Run Tests
 
 ```bash
 php artisan test --compact
 ```
+All 29 tests run on an in-memory SQLite database with faked Google and AI responses.
 
-Tests run against an in-memory SQLite database (`phpunit.xml`) with faked Gmail and AI HTTP responses, covering registration/admin approval, OAuth state & encrypted tokens, sync deduplication, AI JSON retry/fallback/429 handling, tabs/sorting/lazy loading, cross-user isolation, bulk delete ownership/Gmail trash failure handling, and XSS HTML sanitization.
-
----
-
-## 7. Known Issues & Limitations
-
-- **Single-user-per-Gmail sync:** Each MailMind account connects one Gmail account (`gmail_accounts.user_id` is unique).
-- **Synchronous sync request:** Syncing 200 fresh emails runs inside the web request using batched `Http::pool` calls (10 at a time). On slow connections or large batches with AI enabled, a single sync can take several seconds; moving sync to a Laravel Queue job is a natural next improvement.
-- **No reply sending yet:** Because *AI reply* (Should-Have) is skipped, the `Replied` tab stays empty unless a message row is marked `is_replied = true` directly.
-- **Google Testing Mode:** While an OAuth app is unverified in Google Cloud Console, only listed test users can connect, and refresh tokens expire after 7 days—when that happens, MailMind automatically detects `invalid_grant` and displays the **Reconnect Gmail** button.
-- **Plain-text preview pagination:** Bulk delete works on the currently loaded page (up to 200 per API request). Clicking `Delete` removes rows from Gmail Trash and the DB, and refreshing updates tab counters.
+For a full beginner walkthrough of the code and diagrams, see `docs/MailMind_Complete_Guide.pdf`.
