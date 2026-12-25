@@ -93,15 +93,6 @@
                 @endif
             </form>
         @endif
-
-        @if ($pendingAiCount > 0 && $aiConfigured)
-            <form method="POST" action="{{ route('emails.analyze') }}" style="display: inline;">
-                @csrf
-                <button type="submit" class="btn" title="Run AI summary on the newest unanalyzed emails">
-                    Analyze AI ({{ min($pendingAiCount, (int) config('mailmind.ai.max_emails_per_sync', 15)) }})
-                </button>
-            </form>
-        @endif
     </div>
 
     @if ($gmailAccount && $gmailAccount->has_more_mails && ! $gmailAccount->needs_reconnect)

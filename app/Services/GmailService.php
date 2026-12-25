@@ -476,26 +476,6 @@ class GmailService
     }
 
     /**
-     * Re-analyze the newest fallback/skipped emails for a user (e.g. after fixing the AI key).
-     *
-     * @return array{analyzed: int, fallback: int}
-     */
-    public function analyzePendingEmails(User $user): array
-    {
-        $limit = max(1, (int) config('mailmind.ai.max_emails_per_sync', 15));
-
-        $emails = $user->emails()
-            ->whereIn('ai_status', ['pending', 'fallback', 'skipped'])
-            ->orderByDesc('received_at')
-            ->orderByDesc('id')
-            ->limit($limit)
-            ->get()
-            ->all();
-
-        return $this->summarizeNewestEmails($emails);
-    }
-
-    /**
      * Analyze a single opened email with AI and save the updated summary and score.
      *
      * @return array{summary: string, score: int, priority: string, status: string}

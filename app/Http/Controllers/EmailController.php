@@ -7,7 +7,6 @@ use App\Models\Email;
 use App\Services\GmailService;
 use App\Services\HtmlSanitizer;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use Throwable;
@@ -110,10 +109,6 @@ class EmailController extends Controller
             'replied' => $user->emails()->where('is_replied', true)->count(),
         ];
 
-        $pendingAiCount = $user->emails()
-            ->whereIn('ai_status', ['pending', 'fallback', 'skipped'])
-            ->count();
-
         $gmailAccount = $user->gmailAccount;
         $googleConfigured = config('mailmind.google.client_id') !== ''
             && config('mailmind.google.client_secret') !== '';
@@ -131,36 +126,11 @@ class EmailController extends Controller
             'search' => $search,
             'perPage' => $perPage,
             'perPageOptions' => self::PER_PAGE_OPTIONS,
-            'pendingAiCount' => $pendingAiCount,
             'gmailAccount' => $gmailAccount,
             'googleConfigured' => $googleConfigured,
             'aiConfigured' => $aiConfigured,
             'aiProvider' => strtoupper($aiProvider),
         ]);
-    }
-
-    /**
-     * Analyze the newest batch of fallback/skipped emails with AI.
-     */
-    public function analyze(Request $request): RedirectResponse
-    {
-        $stats = $this->gmailService->analyzePendingEmails($request->user());
-
-        if ($stats['analyzed'] === 0 && $stats['fallback'] === 0) {
-            return back()->with('status', 'All emails have already been analyzed by AI.');
-        }
-
-        if ($stats['analyzed'] === 0 && $stats['fallback'] > 0) {
-            return back()->with('error', "AI could not analyze {$stats['fallback']} email(s). Check your GEMINI_API_KEY / GROQ_API_KEY in .env and run php artisan config:clear.");
-        }
-
-        $message = "AI analyzed {$stats['analyzed']} email(s)";
-
-        if ($stats['fallback'] > 0) {
-            $message .= ", {$stats['fallback']} used fallback";
-        }
-
-        return back()->with('status', $message.'.');
     }
 
     /**

@@ -218,48 +218,6 @@ class InboxAndSecurityTest extends TestCase
             ->assertSee('Showing 1–25 of 30');
     }
 
-    public function test_analyze_endpoint_updates_fallback_emails_when_ai_succeeds(): void
-    {
-        config([
-            'mailmind.ai.provider' => 'gemini',
-            'mailmind.ai.gemini.api_key' => 'valid-test-key',
-            'mailmind.ai.max_emails_per_sync' => 15,
-        ]);
-
-        $user = User::factory()->create();
-        $email = Email::factory()->for($user)->create([
-            'ai_status' => 'fallback',
-            'ai_score' => 50,
-            'priority' => 'medium',
-        ]);
-
-        Http::fake([
-            'https://generativelanguage.googleapis.com/*' => Http::response([
-                'steps' => [
-                    [
-                        'type' => 'model_output',
-                        'content' => [
-                            ['type' => 'text', 'text' => json_encode([
-                                ['id' => $email->id, 'summary' => 'Urgent client payment due.', 'score' => 91],
-                            ])],
-                        ],
-                    ],
-                ],
-            ]),
-        ]);
-
-        $this->actingAs($user)
-            ->post(route('emails.analyze'))
-            ->assertRedirect()
-            ->assertSessionHas('status');
-
-        $email->refresh();
-        $this->assertSame('done', $email->ai_status);
-        $this->assertSame(91, $email->ai_score);
-        $this->assertSame('high', $email->priority);
-        $this->assertSame('Urgent client payment due.', $email->ai_summary);
-    }
-
     public function test_html_only_email_returns_clean_full_plain_text_fallback(): void
     {
         $user = User::factory()->create();
