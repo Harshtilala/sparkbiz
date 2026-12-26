@@ -52,8 +52,8 @@ a:hover {
 
 /* Header */
 .topbar {
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
+    background: var(--primary);
+    border-bottom: 1px solid #152b47;
     height: 54px;
     padding: 0 20px;
     display: flex;
@@ -73,7 +73,7 @@ a:hover {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    color: var(--text);
+    color: #ffffff;
     font-weight: 700;
     font-size: 15px;
     letter-spacing: -0.01em;
@@ -87,8 +87,8 @@ a:hover {
     width: 26px;
     height: 26px;
     border-radius: 5px;
-    background: var(--primary);
-    color: #ffffff;
+    background: #ffffff;
+    color: var(--primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -104,27 +104,47 @@ a:hover {
 }
 
 .nav-link {
-    padding: 6px 10px;
+    padding: 6px 11px;
     border-radius: 5px;
     font-size: 13px;
     font-weight: 500;
-    color: var(--text-muted);
+    color: rgba(255, 255, 255, 0.78);
 }
 
 .nav-link:hover {
-    background: var(--surface-muted);
-    color: var(--text);
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
     text-decoration: none;
 }
 
 .nav-link.active {
-    background: #eef2f6;
-    color: var(--primary);
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
 }
 
 .user-email {
     font-size: 13px;
-    color: var(--text-muted);
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.topbar .btn-sm {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+}
+
+.topbar .btn-sm:hover {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+.topbar .btn-primary {
+    background: #ffffff;
+    border-color: #ffffff;
+    color: var(--primary);
+}
+
+.topbar .btn-primary:hover {
+    background: #f1f5f9;
 }
 
 /* Container */
@@ -372,48 +392,75 @@ a:hover {
 .tabs {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     border-bottom: 1px solid var(--border);
-    padding: 0 10px;
+    padding: 6px 12px 0;
     overflow-x: auto;
-    background: var(--surface-muted);
+    background: #f8fafc;
     border-radius: 6px 6px 0 0;
 }
 
 .tab {
+    --tab-color: var(--primary);
+    --tab-bg: #eef3f8;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 10px 12px;
+    gap: 7px;
+    padding: 9px 13px;
     font-size: 13px;
     font-weight: 500;
     color: var(--text-muted);
-    border-bottom: 2px solid transparent;
+    border-bottom: 3px solid transparent;
+    border-radius: 5px 5px 0 0;
     white-space: nowrap;
 }
 
+.tab[data-tab="all"] { --tab-color: #1e3a5f; --tab-bg: #eef3f8; }
+.tab[data-tab="primary"] { --tab-color: #1d4ed8; --tab-bg: #eff6ff; }
+.tab[data-tab="promotions"] { --tab-color: #047857; --tab-bg: #ecfdf5; }
+.tab[data-tab="social"] { --tab-color: #0369a1; --tab-bg: #f0f9ff; }
+.tab[data-tab="updates"] { --tab-color: #b45309; --tab-bg: #fffbeb; }
+.tab[data-tab="forums"] { --tab-color: #4338ca; --tab-bg: #eef2ff; }
+.tab[data-tab="spam"] { --tab-color: #b91c1c; --tab-bg: #fef2f2; }
+.tab[data-tab="replied"] { --tab-color: #0f766e; --tab-bg: #f0fdfa; }
+
+.tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--tab-color);
+    opacity: 0.75;
+}
+
 .tab:hover {
-    color: var(--text);
+    color: var(--tab-color);
+    background: rgba(255, 255, 255, 0.7);
     text-decoration: none;
 }
 
+.tab:hover .tab-dot,
+.tab.active .tab-dot {
+    opacity: 1;
+}
+
 .tab.active {
-    color: var(--primary);
-    border-bottom-color: var(--primary);
-    background: var(--surface);
+    color: var(--tab-color);
+    font-weight: 600;
+    border-bottom-color: var(--tab-color);
+    background: var(--tab-bg);
 }
 
 .tab-count {
     font-size: 11px;
     color: var(--text-muted);
-    background: #e9edf2;
-    padding: 1px 6px;
+    background: #e2e8f0;
+    padding: 1px 7px;
     border-radius: 10px;
 }
 
 .tab.active .tab-count {
-    background: #e2e8f0;
-    color: var(--primary);
+    background: var(--tab-color);
+    color: #ffffff;
 }
 
 /* List Toolbar */
@@ -664,6 +711,8 @@ a:hover {
 .detail-header {
     padding: 14px 18px;
     border-bottom: 1px solid var(--border);
+    background: #f8fafc;
+    border-top: 3px solid var(--primary);
 }
 
 .detail-top-row {

@@ -109,8 +109,10 @@
                 <a
                     href="{{ route('emails.index', array_filter(['tab' => $tabKey, 'sort' => $sort, 'q' => $search, 'per_page' => $perPage])) }}"
                     class="tab {{ $activeTab === $tabKey ? 'active' : '' }}"
+                    data-tab="{{ $tabKey }}"
                 >
-                    {{ $tabLabel }}
+                    <span class="tab-dot" aria-hidden="true"></span>
+                    <span>{{ $tabLabel }}</span>
                     <span class="tab-count">{{ $tabCounts[$tabKey] ?? 0 }}</span>
                 </a>
             @endforeach

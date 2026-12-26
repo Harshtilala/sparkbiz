@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Email;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -312,6 +313,12 @@ class AiSummaryService
 
         $callResult = $this->callProvider($provider, $prompt, isBatch: false, jsonMode: false);
 
+        // Retry once on transient network/SSL hiccup before reporting failure.
+        if ($callResult['error'] && ! $callResult['stop_batch']) {
+            usleep(400_000);
+            $callResult = $this->callProvider($provider, $prompt, isBatch: false, jsonMode: false);
+        }
+
         if ($callResult['error'] || trim($callResult['text']) === '') {
             return [
                 'reply' => '',
@@ -402,8 +409,9 @@ class AiSummaryService
         }
 
         try {
-            $response = Http::connectTimeout(8)
+            $response = Http::connectTimeout(12)
                 ->timeout($timeout)
+                ->withOptions(['version' => 1.1])
                 ->withHeaders([
                     'x-goog-api-key' => $apiKey,
                     'Content-Type' => 'application/json',
@@ -441,8 +449,10 @@ class AiSummaryService
             ];
         }
 
-        $fallbackResponse = Http::connectTimeout(8)
+        $fallbackResponse = Http::connectTimeout(12)
             ->timeout($timeout)
+            ->withOptions(['version' => 1.1])
+            ->retry(2, 350, fn (\Exception $e): bool => $e instanceof ConnectionException, throw: false)
             ->withHeaders([
                 'x-goog-api-key' => $apiKey,
                 'Content-Type' => 'application/json',
