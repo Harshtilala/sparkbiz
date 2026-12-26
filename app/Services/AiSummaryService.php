@@ -270,18 +270,76 @@ class AiSummaryService
     }
 
     /**
+     * Generate a new reply or improve the user's draft using the configured AI provider.
+     * Never throws: returns an error flag and message if the AI provider is unavailable.
+     *
+     * @return array{reply: string, error: bool, message: string}
+     */
+    public function generateReply(string $sender, string $subject, string $plainBody, ?string $draft = null): array
+    {
+        $provider = (string) config('mailmind.ai.provider', 'gemini');
+        $maxChars = (int) config('mailmind.ai.max_body_chars', 2000);
+        $cleanBody = $this->cleanBodyText($plainBody, $maxChars);
+        $cleanDraft = trim((string) $draft);
+
+        if (! $this->hasApiKey($provider)) {
+            return [
+                'reply' => '',
+                'error' => true,
+                'message' => 'AI API key is not configured in .env.',
+            ];
+        }
+
+        $prompt = $cleanDraft !== ''
+            ? implode("\n", [
+                'Improve and polish the user draft reply below so it is polite, clear, concise, and ready to send.',
+                'Return ONLY the reply email body text (no Subject line, no markdown code blocks).',
+                '',
+                "Original From: {$sender}",
+                "Original Subject: {$subject}",
+                "Original Email: {$cleanBody}",
+                '',
+                "User Draft:\n{$cleanDraft}",
+            ])
+            : implode("\n", [
+                'Write a polite, clear, concise reply to the email below.',
+                'Return ONLY the reply email body text (no Subject line, no markdown code blocks).',
+                '',
+                "From: {$sender}",
+                "Subject: {$subject}",
+                "Email Body: {$cleanBody}",
+            ]);
+
+        $callResult = $this->callProvider($provider, $prompt, isBatch: false, jsonMode: false);
+
+        if ($callResult['error'] || trim($callResult['text']) === '') {
+            return [
+                'reply' => '',
+                'error' => true,
+                'message' => 'Could not generate reply right now. Please try again or type your reply manually.',
+            ];
+        }
+
+        return [
+            'reply' => trim($callResult['text']),
+            'error' => false,
+            'message' => $cleanDraft !== '' ? 'Draft improved with AI.' : 'Reply generated with AI.',
+        ];
+    }
+
+    /**
      * Dispatch request to the configured LLM provider.
      *
      * @return array{text: string, error: bool, stop_batch: bool}
      */
-    protected function callProvider(string $provider, string $prompt, bool $isBatch = false): array
+    protected function callProvider(string $provider, string $prompt, bool $isBatch = false, bool $jsonMode = true): array
     {
         try {
             if ($provider === 'groq') {
-                return $this->callGroq($prompt, $isBatch);
+                return $this->callGroq($prompt, $isBatch, $jsonMode);
             }
 
-            return $this->callGemini($prompt, $isBatch);
+            return $this->callGemini($prompt, $isBatch, $jsonMode);
         } catch (Throwable $e) {
             Log::warning('MailMind AI request exception.', [
                 'provider' => $provider,
@@ -297,42 +355,51 @@ class AiSummaryService
     }
 
     /**
-     * Call Google Gemini via the Interactions REST API with strict JSON schema output.
+     * Call Google Gemini via the Interactions REST API.
      * Automatically falls back to generateContent if Interactions returns 503 or times out.
      *
      * @return array{text: string, error: bool, stop_batch: bool}
      */
-    protected function callGemini(string $prompt, bool $isBatch = false): array
+    protected function callGemini(string $prompt, bool $isBatch = false, bool $jsonMode = true): array
     {
         $apiKey = (string) config('mailmind.ai.gemini.api_key', '');
         $model = (string) config('mailmind.ai.gemini.model', 'gemini-3.5-flash-lite');
         $timeout = (int) config('mailmind.ai.timeout_seconds', 25);
 
-        $itemSchema = [
-            'type' => 'object',
-            'properties' => [
-                'summary' => [
-                    'type' => 'string',
-                    'description' => '1-2 short sentences summarizing the email.',
-                ],
-                'score' => [
-                    'type' => 'integer',
-                    'minimum' => 1,
-                    'maximum' => 100,
-                    'description' => 'Importance score from 1 (spam/low) to 100 (urgent/high).',
-                ],
-            ],
-            'required' => ['summary', 'score'],
+        $interactionsPayload = [
+            'model' => $model,
+            'input' => $prompt,
         ];
 
-        if ($isBatch) {
-            $itemSchema['properties']['id'] = ['type' => 'integer'];
-            $itemSchema['required'][] = 'id';
-        }
+        if ($jsonMode) {
+            $itemSchema = [
+                'type' => 'object',
+                'properties' => [
+                    'summary' => [
+                        'type' => 'string',
+                        'description' => '1-2 short sentences summarizing the email.',
+                    ],
+                    'score' => [
+                        'type' => 'integer',
+                        'minimum' => 1,
+                        'maximum' => 100,
+                        'description' => 'Importance score from 1 (spam/low) to 100 (urgent/high).',
+                    ],
+                ],
+                'required' => ['summary', 'score'],
+            ];
 
-        $schema = $isBatch
-            ? ['type' => 'array', 'items' => $itemSchema]
-            : $itemSchema;
+            if ($isBatch) {
+                $itemSchema['properties']['id'] = ['type' => 'integer'];
+                $itemSchema['required'][] = 'id';
+            }
+
+            $interactionsPayload['response_format'] = [
+                'type' => 'text',
+                'mime_type' => 'application/json',
+                'schema' => $isBatch ? ['type' => 'array', 'items' => $itemSchema] : $itemSchema,
+            ];
+        }
 
         try {
             $response = Http::connectTimeout(8)
@@ -341,15 +408,7 @@ class AiSummaryService
                     'x-goog-api-key' => $apiKey,
                     'Content-Type' => 'application/json',
                 ])
-                ->post('https://generativelanguage.googleapis.com/v1beta/interactions', [
-                    'model' => $model,
-                    'input' => $prompt,
-                    'response_format' => [
-                        'type' => 'text',
-                        'mime_type' => 'application/json',
-                        'schema' => $schema,
-                    ],
-                ]);
+                ->post('https://generativelanguage.googleapis.com/v1beta/interactions', $interactionsPayload);
 
             if ($response->successful()) {
                 return [
@@ -370,20 +429,25 @@ class AiSummaryService
             ]);
         }
 
+        $generatePayload = [
+            'contents' => [
+                ['parts' => [['text' => $prompt]]],
+            ],
+        ];
+
+        if ($jsonMode) {
+            $generatePayload['generationConfig'] = [
+                'responseMimeType' => 'application/json',
+            ];
+        }
+
         $fallbackResponse = Http::connectTimeout(8)
             ->timeout($timeout)
             ->withHeaders([
                 'x-goog-api-key' => $apiKey,
                 'Content-Type' => 'application/json',
             ])
-            ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
-                'contents' => [
-                    ['parts' => [['text' => $prompt]]],
-                ],
-                'generationConfig' => [
-                    'responseMimeType' => 'application/json',
-                ],
-            ]);
+            ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", $generatePayload);
 
         if (! $fallbackResponse->successful()) {
             return $this->handleFailedResponse('gemini', $fallbackResponse);
@@ -427,33 +491,34 @@ class AiSummaryService
      *
      * @return array{text: string, error: bool, stop_batch: bool}
      */
-    protected function callGroq(string $prompt, bool $isBatch = false): array
+    protected function callGroq(string $prompt, bool $isBatch = false, bool $jsonMode = true): array
     {
         $apiKey = (string) config('mailmind.ai.groq.api_key', '');
         $model = (string) config('mailmind.ai.groq.model', 'llama-3.3-70b-versatile');
         $timeout = (int) config('mailmind.ai.timeout_seconds', 25);
 
-        $systemMessage = $isBatch
-            ? 'Return only a JSON object {"items": [{"id": number, "summary": "1-2 line summary", "score": 1-100}, ...]}.'
-            : 'Return only a JSON object with keys "summary" (1-2 lines string) and "score" (integer 1-100).';
+        $systemMessage = 'You are a helpful email assistant.';
+        $payload = [
+            'model' => $model,
+            'messages' => [],
+        ];
+
+        if ($jsonMode) {
+            $systemMessage = $isBatch
+                ? 'Return only a JSON object {"items": [{"id": number, "summary": "1-2 line summary", "score": 1-100}, ...]}.'
+                : 'Return only a JSON object with keys "summary" (1-2 lines string) and "score" (integer 1-100).';
+            $payload['response_format'] = ['type' => 'json_object'];
+        }
+
+        $payload['messages'] = [
+            ['role' => 'system', 'content' => $systemMessage],
+            ['role' => 'user', 'content' => $prompt],
+        ];
 
         $response = Http::connectTimeout(8)
             ->timeout($timeout)
             ->withToken($apiKey)
-            ->post('https://api.groq.com/openai/v1/chat/completions', [
-                'model' => $model,
-                'response_format' => ['type' => 'json_object'],
-                'messages' => [
-                    [
-                        'role' => 'system',
-                        'content' => $systemMessage,
-                    ],
-                    [
-                        'role' => 'user',
-                        'content' => $prompt,
-                    ],
-                ],
-            ]);
+            ->post('https://api.groq.com/openai/v1/chat/completions', $payload);
 
         if (! $response->successful()) {
             return $this->handleFailedResponse('groq', $response);

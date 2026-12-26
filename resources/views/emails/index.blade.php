@@ -186,6 +186,8 @@
                         data-email-id="{{ $email->id }}"
                         data-detail-url="{{ route('emails.show', $email->id) }}"
                         data-analyze-url="{{ route('emails.analyze-one', $email->id) }}"
+                        data-reply-draft-url="{{ route('emails.reply-draft', $email->id) }}"
+                        data-reply-send-url="{{ route('emails.reply-send', $email->id) }}"
                     >
                         <div class="mail-checkbox-cell">
                             <input
@@ -317,6 +319,30 @@
                             title="Email content"
                         ></iframe>
                         <pre id="detail-plain-text" class="mail-plain-text hidden"></pre>
+                    </div>
+
+                    {{-- Sent Replies History --}}
+                    <div id="reply-history" class="reply-history hidden">
+                        <div class="reply-section-title">Sent Replies</div>
+                        <div id="reply-history-list"></div>
+                    </div>
+
+                    {{-- AI Reply Box --}}
+                    <div class="reply-box">
+                        <div class="reply-box-header">
+                            <span class="reply-section-title" style="margin: 0;">Reply <span id="reply-to-label" class="text-muted" style="font-weight: 400;"></span></span>
+                        </div>
+                        <textarea
+                            id="reply-body"
+                            class="reply-textarea"
+                            rows="4"
+                            placeholder="Write your draft and click 'Improve draft', or leave empty and click 'Auto-generate reply'..."
+                        ></textarea>
+                        <div class="reply-actions">
+                            <button type="button" id="ai-reply-btn" class="btn btn-sm">Auto-generate reply</button>
+                            <button type="button" id="send-reply-btn" class="btn btn-sm btn-primary">Send reply</button>
+                        </div>
+                        <div id="reply-status" class="text-muted hidden" style="margin-top: 6px; font-size: 12px;"></div>
                     </div>
                 </div>
             </aside>

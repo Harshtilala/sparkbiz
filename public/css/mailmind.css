@@ -758,6 +758,77 @@ a:hover {
     color: var(--danger);
 }
 
+/* Reply Box & History */
+.reply-history {
+    padding: 0 18px 12px;
+}
+
+.reply-section-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 6px;
+}
+
+.reply-card {
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 9px 12px;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+}
+
+.reply-card-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+}
+
+.reply-card-body {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    color: var(--text);
+}
+
+.reply-box {
+    margin: 0 18px 18px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface-muted);
+}
+
+.reply-box-header {
+    margin-bottom: 8px;
+}
+
+.reply-textarea {
+    width: 100%;
+    padding: 8px 10px;
+    background: #ffffff;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text);
+    resize: vertical;
+}
+
+.reply-textarea:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(30, 58, 95, 0.12);
+}
+
+.reply-actions {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
 /* Empty State */
 .empty-state {
     padding: 48px 20px;

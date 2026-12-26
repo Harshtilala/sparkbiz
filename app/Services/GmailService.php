@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\GmailReconnectException;
 use App\Models\Email;
 use App\Models\GmailAccount;
+use App\Models\Reply;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\Client\Pool;
@@ -476,6 +477,175 @@ class GmailService
     }
 
     /**
+     * Send a reply to an existing email in the same Gmail thread using
+     * In-Reply-To and References headers, save it to replies, and mark the email replied.
+     */
+    public function sendReply(User $user, Email $email, string $replyBody): Reply
+    {
+        $account = $user->gmailAccount;
+
+        if (! $account) {
+            throw new GmailReconnectException('Please connect Gmail before sending replies.');
+        }
+
+        $toEmail = $this->sanitizeHeaderValue((string) $email->sender_email);
+
+        if ($toEmail === '' || ! filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+            throw new RuntimeException('Cannot reply because the original email has no valid sender email address.');
+        }
+
+        $accessToken = $this->getValidAccessToken($account);
+        $threadHeaders = $this->resolveThreadHeaders($account, $accessToken, $email);
+
+        $replySubject = $this->buildReplySubject($email->subject);
+        $fromEmail = $this->sanitizeHeaderValue((string) ($account->google_email ?: $user->email));
+        $inReplyTo = $threadHeaders['message_id'];
+        $references = $threadHeaders['references'];
+
+        $rawHeaders = [
+            "From: {$fromEmail}",
+            "To: {$toEmail}",
+            'Subject: '.$this->encodeMimeHeader($replySubject),
+            "In-Reply-To: {$inReplyTo}",
+            "References: {$references}",
+            'MIME-Version: 1.0',
+            'Content-Type: text/plain; charset=UTF-8',
+            'Content-Transfer-Encoding: base64',
+        ];
+
+        $rawMessage = implode("\r\n", $rawHeaders)."\r\n\r\n".chunk_split(base64_encode($replyBody));
+        $encodedRaw = rtrim(strtr(base64_encode($rawMessage), '+/', '-_'), '=');
+
+        $payload = ['raw' => $encodedRaw];
+
+        if ($email->gmail_thread_id) {
+            $payload['threadId'] = $email->gmail_thread_id;
+        }
+
+        $response = Http::withToken($accessToken)
+            ->connectTimeout(8)
+            ->timeout(20)
+            ->post(self::GMAIL_API_BASE.'/messages/send', $payload);
+
+        if ($response->status() === 401) {
+            $this->markNeedsReconnect($account);
+
+            throw new GmailReconnectException;
+        }
+
+        if (! $response->successful()) {
+            Log::warning('Gmail messages.send failed.', [
+                'email_id' => $email->id,
+                'status' => $response->status(),
+            ]);
+
+            throw new RuntimeException('Gmail API could not send the reply (HTTP '.$response->status().').');
+        }
+
+        $sentMessageId = $response->json('id');
+        $sentThreadId = $response->json('threadId') ?? $email->gmail_thread_id;
+
+        $reply = Reply::query()->create([
+            'user_id' => $user->id,
+            'email_id' => $email->id,
+            'to_email' => $toEmail,
+            'subject' => mb_substr($replySubject, 0, 490, 'UTF-8'),
+            'body' => $replyBody,
+            'gmail_message_id' => is_string($sentMessageId) ? $sentMessageId : null,
+            'gmail_thread_id' => is_string($sentThreadId) ? $sentThreadId : null,
+            'sent_at' => now(),
+        ]);
+
+        $email->forceFill([
+            'is_replied' => true,
+        ])->save();
+
+        return $reply;
+    }
+
+    /**
+     * Resolve the original Message-ID and References headers needed for Gmail threading.
+     *
+     * @return array{message_id: string, references: string}
+     */
+    protected function resolveThreadHeaders(GmailAccount $account, string $accessToken, Email $email): array
+    {
+        $messageId = $this->sanitizeHeaderValue((string) $email->internet_message_id);
+        $references = '';
+
+        if ($messageId === '') {
+            $response = Http::withToken($accessToken)
+                ->connectTimeout(8)
+                ->timeout(15)
+                ->get(self::GMAIL_API_BASE.'/messages/'.urlencode($email->gmail_message_id), [
+                    'format' => 'metadata',
+                    'metadataHeaders' => ['Message-ID', 'References'],
+                ]);
+
+            if ($response->status() === 401) {
+                $this->markNeedsReconnect($account);
+
+                throw new GmailReconnectException;
+            }
+
+            if ($response->successful()) {
+                $headers = $this->indexHeaders($response->json('payload.headers', []));
+                $messageId = $this->sanitizeHeaderValue($headers['message-id'] ?? '');
+                $references = $this->sanitizeHeaderValue($headers['references'] ?? '');
+
+                if ($messageId !== '') {
+                    $email->forceFill(['internet_message_id' => mb_substr($messageId, 0, 490, 'UTF-8')])->save();
+                }
+            }
+        }
+
+        if ($messageId === '') {
+            $messageId = "<{$email->gmail_message_id}@mail.gmail.com>";
+        }
+
+        $combinedReferences = trim($references !== '' ? "{$references} {$messageId}" : $messageId);
+
+        return [
+            'message_id' => $messageId,
+            'references' => $combinedReferences,
+        ];
+    }
+
+    /**
+     * Strip CR/LF characters from email headers to prevent header injection.
+     */
+    protected function sanitizeHeaderValue(string $value): string
+    {
+        return trim((string) preg_replace('/[\r\n]+/', ' ', $value));
+    }
+
+    /**
+     * Ensure reply subject starts with "Re:" without duplicating it.
+     */
+    protected function buildReplySubject(string $originalSubject): string
+    {
+        $clean = $this->sanitizeHeaderValue($originalSubject);
+
+        if ($clean === '') {
+            return 'Re: (No subject)';
+        }
+
+        return preg_match('/^re:/i', $clean) === 1 ? $clean : "Re: {$clean}";
+    }
+
+    /**
+     * Encode UTF-8 subject lines safely using RFC 2047 Base64 encoding when needed.
+     */
+    protected function encodeMimeHeader(string $value): string
+    {
+        if (preg_match('/[^\x20-\x7e]/', $value) === 1) {
+            return '=?UTF-8?B?'.base64_encode($value).'?=';
+        }
+
+        return $value;
+    }
+
+    /**
      * Analyze a single opened email with AI and save the updated summary and score.
      *
      * @return array{summary: string, score: int, priority: string, status: string}
@@ -503,6 +673,23 @@ class GmailService
             'priority' => $result['priority'],
             'status' => $result['status'],
         ];
+    }
+
+    /**
+     * Ask AI to draft a reply (or polish the user's draft) for an opened email.
+     *
+     * @return array{reply: string, error: bool, message: string}
+     */
+    public function generateReplyForEmail(Email $email, ?string $draft = null): array
+    {
+        $bodyForAi = $email->body_text ?: ($email->body_html ?: (string) $email->snippet);
+
+        return $this->aiSummaryService->generateReply(
+            sender: (string) ($email->sender_raw ?: $email->sender_email ?: 'Unknown'),
+            subject: $email->subject,
+            plainBody: $bodyForAi,
+            draft: $draft,
+        );
     }
 
     /**
@@ -629,6 +816,9 @@ class GmailService
         return [
             'gmail_message_id' => $data['id'],
             'gmail_thread_id' => is_string($data['threadId'] ?? null) ? $data['threadId'] : null,
+            'internet_message_id' => ($msgId = $this->decodeHeader($headers['message-id'] ?? '')) !== ''
+                ? mb_substr($msgId, 0, 490, 'UTF-8')
+                : null,
             'sender_name' => $sender['name'],
             'sender_email' => $sender['email'],
             'sender_raw' => $fromRaw !== '' ? mb_substr($fromRaw, 0, 490, 'UTF-8') : null,

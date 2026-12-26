@@ -32,6 +32,8 @@ Route::middleware(['auth', 'approved'])->group(function (): void {
     Route::get('/emails', [EmailController::class, 'index'])->name('emails.index');
     Route::delete('/emails/bulk', [EmailController::class, 'bulkDestroy'])->name('emails.bulk-destroy');
     Route::post('/emails/{id}/analyze', [EmailController::class, 'analyzeOne'])->whereNumber('id')->middleware('throttle:20,1')->name('emails.analyze-one');
+    Route::post('/emails/{id}/reply/draft', [EmailController::class, 'draftReply'])->whereNumber('id')->middleware('throttle:20,1')->name('emails.reply-draft');
+    Route::post('/emails/{id}/reply', [EmailController::class, 'sendReply'])->whereNumber('id')->middleware('throttle:15,1')->name('emails.reply-send');
     Route::get('/emails/{id}', [EmailController::class, 'show'])->whereNumber('id')->name('emails.show');
 
     Route::get('/gmail/connect', [GmailController::class, 'connect'])->name('gmail.connect');

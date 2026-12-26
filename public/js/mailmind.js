@@ -38,9 +38,18 @@
     const viewHtmlBtn = document.getElementById('view-html-btn');
     const viewTextBtn = document.getElementById('view-text-btn');
     const closeDetailBtn = document.getElementById('close-detail-btn');
+    const replyHistory = document.getElementById('reply-history');
+    const replyHistoryList = document.getElementById('reply-history-list');
+    const replyToLabel = document.getElementById('reply-to-label');
+    const replyBodyInput = document.getElementById('reply-body');
+    const aiReplyBtn = document.getElementById('ai-reply-btn');
+    const sendReplyBtn = document.getElementById('send-reply-btn');
+    const replyStatus = document.getElementById('reply-status');
 
     let currentOpenId = null;
     let currentAnalyzeUrl = null;
+    let currentReplyDraftUrl = null;
+    let currentReplySendUrl = null;
 
     function getRowCheckboxes() {
         return Array.from(document.querySelectorAll('.mail-checkbox'));
@@ -162,6 +171,8 @@
 
         currentOpenId = emailId;
         currentAnalyzeUrl = row.dataset.analyzeUrl || null;
+        currentReplyDraftUrl = row.dataset.replyDraftUrl || null;
+        currentReplySendUrl = row.dataset.replySendUrl || null;
         document.querySelectorAll('.mail-row.active').forEach((item) => item.classList.remove('active'));
         row.classList.add('active');
         inboxGrid.classList.add('has-open-mail');
@@ -172,6 +183,18 @@
         if (detailAnalyzeNote) {
             detailAnalyzeNote.classList.add('hidden');
             detailAnalyzeNote.textContent = '';
+        }
+        if (replyBodyInput) {
+            replyBodyInput.value = '';
+            updateAiReplyButtonLabel();
+        }
+        if (replyStatus) {
+            replyStatus.classList.add('hidden');
+            replyStatus.textContent = '';
+        }
+        if (replyHistory && replyHistoryList) {
+            replyHistory.classList.add('hidden');
+            replyHistoryList.innerHTML = '';
         }
 
         try {
@@ -221,6 +244,10 @@
             }
 
             detailPlainText.textContent = data.body_text || '';
+            if (replyToLabel) {
+                replyToLabel.textContent = data.sender_email ? 'to ' + data.sender_email : '';
+            }
+            renderReplyHistory(data.replies || []);
 
             // Reveal detailContent FIRST before setting iframe srcdoc (fixes blank iframe on first open).
             detailLoading.classList.add('hidden');
@@ -242,6 +269,209 @@
             detailLoading.classList.add('hidden');
             detailError.textContent = err instanceof Error ? err.message : 'Failed to load email.';
             detailError.classList.remove('hidden');
+        }
+    }
+
+    function updateAiReplyButtonLabel() {
+        if (!aiReplyBtn || !replyBodyInput) {
+            return;
+        }
+        aiReplyBtn.textContent = replyBodyInput.value.trim() !== ''
+            ? 'Improve draft with AI'
+            : 'Auto-generate reply';
+    }
+
+    function renderReplyHistory(replies) {
+        if (!replyHistory || !replyHistoryList) {
+            return;
+        }
+
+        replyHistoryList.innerHTML = '';
+        if (!Array.isArray(replies) || replies.length === 0) {
+            replyHistory.classList.add('hidden');
+            return;
+        }
+
+        replies.forEach((reply) => {
+            const card = document.createElement('div');
+            card.className = 'reply-card';
+
+            const meta = document.createElement('div');
+            meta.className = 'reply-card-meta';
+            meta.textContent = 'Sent to ' + (reply.to_email || '') + (reply.sent_at ? ' · ' + reply.sent_at : '');
+
+            const body = document.createElement('div');
+            body.className = 'reply-card-body';
+            body.textContent = reply.body || '';
+
+            card.appendChild(meta);
+            card.appendChild(body);
+            replyHistoryList.appendChild(card);
+        });
+
+        replyHistory.classList.remove('hidden');
+    }
+
+    function markRowAsReplied(emailId) {
+        const row = document.querySelector('.mail-row[data-email-id="' + emailId + '"]');
+        if (!row) {
+            return;
+        }
+
+        const badges = row.querySelector('.mail-badges');
+        if (badges && !badges.querySelector('.replied-icon')) {
+            const icon = document.createElement('span');
+            icon.className = 'replied-icon';
+            icon.title = 'Replied';
+            icon.setAttribute('aria-label', 'Replied');
+            icon.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"></polyline><path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
+            badges.prepend(icon);
+
+            const repliedTabCount = document.querySelector('.tabs .tab:last-child .tab-count');
+            if (repliedTabCount) {
+                repliedTabCount.textContent = String((Number(repliedTabCount.textContent) || 0) + 1);
+            }
+        }
+    }
+
+    async function handleGenerateReply() {
+        if (!currentOpenId || !currentReplyDraftUrl || !aiReplyBtn || !replyBodyInput) {
+            return;
+        }
+
+        const targetId = currentOpenId;
+        aiReplyBtn.disabled = true;
+        aiReplyBtn.textContent = 'Generating...';
+
+        if (replyStatus) {
+            replyStatus.classList.remove('hidden');
+            replyStatus.style.color = '#64748b';
+            replyStatus.textContent = 'Asking AI to write your reply...';
+        }
+
+        try {
+            const response = await fetch(currentReplyDraftUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({ draft: replyBodyInput.value }),
+            });
+
+            if (!response.ok) {
+                throw new Error('Could not generate reply (HTTP ' + response.status + ').');
+            }
+
+            const data = await response.json();
+            if (currentOpenId !== targetId) {
+                return;
+            }
+
+            if (!data.error && data.reply) {
+                replyBodyInput.value = data.reply;
+            }
+
+            if (replyStatus) {
+                replyStatus.classList.remove('hidden');
+                replyStatus.style.color = data.error ? '#991b1b' : '#065f46';
+                replyStatus.textContent = data.message || '';
+            }
+        } catch (err) {
+            if (replyStatus) {
+                replyStatus.classList.remove('hidden');
+                replyStatus.style.color = '#991b1b';
+                replyStatus.textContent = err instanceof Error ? err.message : 'Failed to generate reply.';
+            }
+        } finally {
+            aiReplyBtn.disabled = false;
+            updateAiReplyButtonLabel();
+        }
+    }
+
+    async function handleSendReply() {
+        if (!currentOpenId || !currentReplySendUrl || !sendReplyBtn || !replyBodyInput) {
+            return;
+        }
+
+        const body = replyBodyInput.value.trim();
+        if (body === '') {
+            if (replyStatus) {
+                replyStatus.classList.remove('hidden');
+                replyStatus.style.color = '#991b1b';
+                replyStatus.textContent = 'Please type a reply or click "Auto-generate reply" first.';
+            }
+            return;
+        }
+
+        const targetId = currentOpenId;
+        sendReplyBtn.disabled = true;
+        sendReplyBtn.textContent = 'Sending...';
+
+        if (replyStatus) {
+            replyStatus.classList.remove('hidden');
+            replyStatus.style.color = '#64748b';
+            replyStatus.textContent = 'Sending reply via Gmail...';
+        }
+
+        try {
+            const response = await fetch(currentReplySendUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({ body }),
+            });
+
+            const data = await response.json();
+            if (currentOpenId !== targetId) {
+                return;
+            }
+
+            if (!response.ok) {
+                if (data.reconnect_required) {
+                    showBanner('error', data.message || 'Please reconnect Gmail.', true);
+                }
+                throw new Error(data.message || 'Could not send reply (HTTP ' + response.status + ').');
+            }
+
+            replyBodyInput.value = '';
+            updateAiReplyButtonLabel();
+            detailReplied.classList.remove('hidden');
+            markRowAsReplied(targetId);
+
+            if (data.reply && replyHistoryList) {
+                const card = document.createElement('div');
+                card.className = 'reply-card';
+                const meta = document.createElement('div');
+                meta.className = 'reply-card-meta';
+                meta.textContent = 'Sent to ' + (data.reply.to_email || '') + (data.reply.sent_at ? ' · ' + data.reply.sent_at : '');
+                const bodyEl = document.createElement('div');
+                bodyEl.className = 'reply-card-body';
+                bodyEl.textContent = data.reply.body || '';
+                card.appendChild(meta);
+                card.appendChild(bodyEl);
+                replyHistoryList.appendChild(card);
+                replyHistory.classList.remove('hidden');
+            }
+
+            if (replyStatus) {
+                replyStatus.classList.remove('hidden');
+                replyStatus.style.color = '#065f46';
+                replyStatus.textContent = data.message || 'Reply sent.';
+            }
+        } catch (err) {
+            if (replyStatus) {
+                replyStatus.classList.remove('hidden');
+                replyStatus.style.color = '#991b1b';
+                replyStatus.textContent = err instanceof Error ? err.message : 'Failed to send reply.';
+            }
+        } finally {
+            sendReplyBtn.disabled = false;
+            sendReplyBtn.textContent = 'Send reply';
         }
     }
 
@@ -416,6 +646,18 @@
 
     if (analyzeEmailBtn) {
         analyzeEmailBtn.addEventListener('click', handleAnalyzeOne);
+    }
+
+    if (replyBodyInput) {
+        replyBodyInput.addEventListener('input', updateAiReplyButtonLabel);
+    }
+
+    if (aiReplyBtn) {
+        aiReplyBtn.addEventListener('click', handleGenerateReply);
+    }
+
+    if (sendReplyBtn) {
+        sendReplyBtn.addEventListener('click', handleSendReply);
     }
 
     if (viewHtmlBtn) {

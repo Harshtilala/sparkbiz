@@ -163,7 +163,7 @@ class EmailController extends Controller
      */
     public function show(Request $request, int $id): JsonResponse
     {
-        $email = $request->user()->emails()->findOrFail($id);
+        $email = $request->user()->emails()->with('replies')->findOrFail($id);
 
         $safeHtmlDocument = $this->htmlSanitizer->wrapForIframe($email->body_html);
         $plainText = trim((string) $email->body_text);
@@ -192,7 +192,71 @@ class EmailController extends Controller
             'has_html' => $safeHtmlDocument !== '',
             'body_html_document' => $safeHtmlDocument,
             'body_text' => $plainText !== '' ? $plainText : (string) ($email->snippet ?? ''),
+            'replies' => $email->replies->map(static fn ($reply): array => [
+                'id' => $reply->id,
+                'to_email' => $reply->to_email,
+                'subject' => $reply->subject,
+                'body' => $reply->body,
+                'sent_at' => $reply->sent_at?->format('M j, Y g:i A'),
+            ])->values()->all(),
         ]);
+    }
+
+    /**
+     * Generate a reply with AI (or improve the user's draft) without sending yet.
+     */
+    public function draftReply(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'draft' => ['nullable', 'string', 'max:5000'],
+        ]);
+
+        $email = $request->user()->emails()->findOrFail($id);
+        $result = $this->gmailService->generateReplyForEmail($email, $validated['draft'] ?? null);
+
+        return response()->json([
+            'reply' => $result['reply'],
+            'error' => $result['error'],
+            'message' => $result['message'],
+        ]);
+    }
+
+    /**
+     * Send a reply in the same Gmail thread, store it in replies table, and mark replied.
+     */
+    public function sendReply(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'body' => ['required', 'string', 'min:1', 'max:10000'],
+        ]);
+
+        $email = $request->user()->emails()->findOrFail($id);
+
+        try {
+            $reply = $this->gmailService->sendReply($request->user(), $email, trim($validated['body']));
+
+            return response()->json([
+                'message' => "Reply sent to {$reply->to_email}.",
+                'is_replied' => true,
+                'reply' => [
+                    'id' => $reply->id,
+                    'to_email' => $reply->to_email,
+                    'subject' => $reply->subject,
+                    'body' => $reply->body,
+                    'sent_at' => $reply->sent_at?->format('M j, Y g:i A'),
+                ],
+            ]);
+        } catch (GmailReconnectException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'reconnect_required' => true,
+            ], 401);
+        } catch (Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'reconnect_required' => false,
+            ], 422);
+        }
     }
 
     /**

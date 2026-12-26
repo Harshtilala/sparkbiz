@@ -25,12 +25,9 @@ You can sign up, get approved by an admin, connect your Gmail account, sync your
 - **D. Mail List & Detail:** Tabs (`All`, `Primary`, `Promotions`, `Social`, `Updates`, `Forums`, `Spam`, `Replied`), `Newest first` / `Highest priority first` toggle, search bar, pagination (`25 / 50 / 100 / 200`), lazy body loading (full body loads only when opened), safe HTML preview, and a per-email **Analyze email** button inside the reading pane.
 - **E. Bulk Delete:** Checkboxes + `Select all` + `Delete` (max 200 per request). Moves only your own emails to **Gmail Trash** first, then removes them from the database, and returns the exact deleted IDs.
 - **F. Security:** Every query is scoped to the logged-in user, tokens are encrypted and hidden, OAuth `state` is checked, CSRF & rate limiting are enabled, and no secrets are in the repo.
-
-### Partial
-- **Replied tab & icon:** The `Replied` tab and icon are built, but because sending replies is skipped (see below), newly synced emails default to not replied.
+- **AI Reply (Should-Have):** Reply box inside the reading pane with **Auto-generate reply** / **Improve draft with AI**, sends in the same Gmail thread (`In-Reply-To` / `References` headers + `threadId`), saves sent replies in the `replies` table, shows reply history, and marks the email as replied (`Replied` tab + icon).
 
 ### Skipped (Should-Have)
-- AI reply (generate/send in thread)
 - AI agent chat
 - Suggestion chips
 
@@ -145,7 +142,6 @@ After running `php artisan db:seed`:
 - **Google Testing Mode:** Refresh tokens expire after 7 days in Testing mode. MailMind detects this automatically and shows a **Reconnect Gmail** button.
 - **Gmail Rate Limits on Large Syncs:** Fetching 200 fresh emails at once can occasionally trigger temporary `403` limits from Google; MailMind uses small batches (3 at a time) with automatic retry/backoff to minimize skipped messages.
 - **Sync Runs in Request:** Syncing 200 new emails runs synchronously inside the web request; moving it to a background queue is a good future improvement.
-- **Replied Tab:** Empty unless replies are added later (AI reply is skipped).
 
 ---
 
@@ -154,6 +150,6 @@ After running `php artisan db:seed`:
 ```bash
 php artisan test --compact
 ```
-All 29 tests run on an in-memory SQLite database with faked Google and AI responses.
+All 33 tests run on an in-memory SQLite database with faked Google and AI responses.
 
 For a full beginner walkthrough of the code and diagrams, see `docs/MailMind_Complete_Guide.pdf`.
